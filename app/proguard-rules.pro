@@ -1,0 +1,15 @@
+-keep class com.zhengnan.dbtype.MainHook { *; }
+-keep class com.zhengnan.dbtype.ModuleApplication { *; }
+-keep class com.zhengnan.dbtype.ModuleRuntime { *; }
+-keep class com.zhengnan.dbtype.MainActivity { *; }
+-keep class com.zhengnan.dbtype.hook.** { *; }
+-keep class com.zhengnan.dbtype.graphics.** { *; }
+-keep class com.zhengnan.dbtype.settings.** { *; }
+-keep class com.zhengnan.dbtype.xposed.** { *; }
+-keep class io.github.libxposed.** { *; }
+-dontwarn io.github.libxposed.**
+-keep class org.luckypray.dexkit.** { *; }
+-keep class com.kyant.** { *; }
+-dontwarn com.oplus.**
+-dontwarn android.app.**
+-dontwarn android.view.**

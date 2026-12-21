@@ -1,0 +1,23 @@
+DbType Third-Party Notices
+===========================
+
+DbType is licensed under AGPL-3.0 (see LICENSE) and incorporates or adapts
+components from the following open-source projects:
+
+1. WeType_UI_Enhanced (https://github.com/NEORUAA/WeType_UI_Enhanced)
+   - License: AGPL-3.0
+   - Adapted: Xposed API 102 compatibility layer, Glasmio / HyperOS / ColorOS
+     material rendering shaders, SF Pro / SF Symbols glyph engine, G2 smooth
+     corner geometry, SVG path normalizer, and MIUI bottom inset compensation.
+
+2. AndroidLiquidGlass / Backdrop (https://github.com/Kyant0/AndroidLiquidGlass)
+   - License: Apache-2.0
+   - Used for Liquid Glass settings UI backdrop effects and interactive liquid
+     components (LiquidToggle, LiquidSlider, LiquidButton, etc.).
+
+3. MIUI_IME_Unlock (https://github.com/RC1844/MIUI_IME_Unlock)
+   - License: MIT
+   - Referenced for MIUI/HyperOS full-screen keyboard bottom bar unlock hooks.
+
+4. Capsule & Shapes by Kyant0 (https://github.com/Kyant0)
+   - License: Apache-2.0
