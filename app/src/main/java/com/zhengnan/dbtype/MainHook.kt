@@ -8,6 +8,7 @@ import com.zhengnan.dbtype.dict.DbDictBridge
 import com.zhengnan.dbtype.hook.DbAiInspirationPanel
 import com.zhengnan.dbtype.hook.DbAiVoicePolishHooks
 import com.zhengnan.dbtype.hook.DbClipboardEnhancerHooks
+import com.zhengnan.dbtype.hook.DbClipboardPanel
 import com.zhengnan.dbtype.hook.DbDictHooks
 import com.zhengnan.dbtype.hook.DbEditPanelHooks
 import com.zhengnan.dbtype.hook.DbEmbeddedSettingsHost
@@ -15,6 +16,7 @@ import com.zhengnan.dbtype.hook.DbGestureHooks
 import com.zhengnan.dbtype.hook.DbHapticHooks
 import com.zhengnan.dbtype.hook.DbInlineAutofillHooks
 import com.zhengnan.dbtype.hook.DbKeyboardDrawHooks
+import com.zhengnan.dbtype.hook.DbPinyinEditHooks
 import com.zhengnan.dbtype.hook.DbResourceHooks
 import com.zhengnan.dbtype.hook.DbSoundHooks
 import com.zhengnan.dbtype.hook.DbTextEditPanel
@@ -89,7 +91,8 @@ class MainHook : XposedModule() {
             }
             DOUBAO_PACKAGE -> {
                 val isMainIme = currentProcessName == DOUBAO_PACKAGE
-                val isSetting = currentProcessName.endsWith(":Setting")
+                val isSetting = currentProcessName.endsWith(":Setting", ignoreCase = true) ||
+                    currentProcessName.contains(":setting", ignoreCase = true)
                 if (!isMainIme && !isSetting) {
                     Log.i("Skip non-IME Doubao process: $currentProcessName")
                     LspatchMemoryGuard.cleanupStaleLibartMappingsIfNeeded(currentProcessName)
@@ -123,6 +126,10 @@ class MainHook : XposedModule() {
             if (!installedHookTokens.add("doubao.ready")) return
             HookEnvironment.updateClassLoader(context.classLoader)
             DbTypeSettings.attachHostContext(context)
+            if (!ModuleRuntime.isEmbeddedMode && !DbEmbeddedSettingsHost.isStandaloneModuleInstalled(context)) {
+                ModuleRuntime.markEmbeddedMode(true)
+                Log.i("Auto-detected embedded mode (standalone module package not installed)")
+            }
             if (!ModuleRuntime.isEmbeddedMode) {
                 runCatching {
                     DbTypeSettings.attachRemotePreferences(getRemotePreferences(DbTypeSettings.PREF_GROUP))
@@ -156,6 +163,10 @@ class MainHook : XposedModule() {
             HookEnvironment.withHookScope("doubao.editpanel") {
                 DbEditPanelHooks.hook()
                 DbTextEditPanel.hook()
+                DbClipboardPanel.hook()
+            }
+            HookEnvironment.withHookScope("doubao.pinyin") {
+                DbPinyinEditHooks.hook()
             }
             HookEnvironment.withHookScope("doubao.gesture") {
                 DbGestureHooks.hook()
@@ -166,9 +177,9 @@ class MainHook : XposedModule() {
             }
             if (currentProcessName == DOUBAO_PACKAGE) {
                 HookEnvironment.withHookScope("doubao.dict") {
-                    DbDictHooks.hook(context) {
+                    DbDictHooks.hook(context) { groupName ->
                         if (ModuleRuntime.isEmbeddedMode) null
-                        else runCatching { getRemotePreferences(DbDictBridge.PREF_GROUP) }.getOrNull()
+                        else runCatching { getRemotePreferences(groupName) }.getOrNull()
                     }
                 }
             }
@@ -207,6 +218,8 @@ class MainHook : XposedModule() {
         DbEditPanelHooks.prepareForHotReload()
         DbEmbeddedSettingsHost.prepareForHotReload()
         DbTextEditPanel.prepareForHotReload()
+        DbClipboardPanel.prepareForHotReload()
+        DbPinyinEditHooks.prepareForHotReload()
         DbAiInspirationPanel.prepareForHotReload()
         DbAiVoicePolishHooks.prepareForHotReload()
         DbGestureHooks.prepareForHotReload()

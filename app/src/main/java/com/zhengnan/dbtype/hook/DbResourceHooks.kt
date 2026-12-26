@@ -31,6 +31,9 @@ import com.zhengnan.dbtype.graphics.SfSymbols
 import com.zhengnan.dbtype.settings.BRAND_COLOR_ID
 import com.zhengnan.dbtype.settings.CANDIDATE_COLOR_ID
 import com.zhengnan.dbtype.settings.DbTypeSettings
+import com.zhengnan.dbtype.settings.FONT_MODE_DOUBAO
+import com.zhengnan.dbtype.settings.FONT_MODE_SF_PRO
+import com.zhengnan.dbtype.settings.FONT_MODE_SYSTEM
 import com.zhengnan.dbtype.xposed.HookEnvironment
 import com.zhengnan.dbtype.xposed.Log
 import com.zhengnan.dbtype.xposed.hookAfter
@@ -52,12 +55,16 @@ internal object DbResourceHooks {
     private const val UPGRADE_TIPS_UI = "com.bytedance.android.input.keyboard.AppUpgradeTipsUI"
     private const val ABOUT_FRAGMENT = "com.bytedance.android.input.fragment.settings.AboutFragment"
     private const val TOOLBOX_KEYBOARD_VIEW = "com.bytedance.common_biz.tool_box.ToolboxKeyboardView"
+    private const val TOOLBAR_CLIPBOARD_VIEW = "com.bytedance.android.input.keyboard.toolbar.clipboard.ToolbarClipboardLayoutImpl"
     private const val TAG_TOOLBOX_DEBUG_ENTRY = "dbtype_toolbox_debug_entry"
 
     private val resourcePackageCache = Collections.synchronizedMap(WeakHashMap<Resources, MutableMap<Int, Boolean>>())
     private val toolbarContours = WeakHashMap<View, ToolbarContour>()
     private val idleViews = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
     private val toolboxViews = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
+    private val clipboardBarViews = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
+    private val hiddenIdleViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val longClickBoundLogos = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val originalLogoDrawables = WeakHashMap<ImageView, Drawable?>()
     private val originalLogoPaddings = WeakHashMap<ImageView, Rect>()
@@ -142,15 +149,18 @@ internal object DbResourceHooks {
         hookColorResources()
         hookCandidateViews(getModuleAssets)
         hookToolbarAndLogo()
+        hookToolbarClipboardView()
         hookToolboxQuickEntry()
         hookDisableUpgradeTips()
         hookAboutFragmentEntry()
         DbTypeSettings.addChangeListener {
-            Handler(Looper.getMainLooper()).post {
+            mainHandler.post {
                 val views = synchronized(idleViews) { idleViews.toList() }
                 views.forEach { reconcileToolbarButtons(it) }
                 val candViews = synchronized(candidateListViews) { candidateListViews.toList() }
                 candViews.forEach { applyCandidateMargins(it) }
+                val clipViews = synchronized(clipboardBarViews) { clipboardBarViews.toList() }
+                clipViews.forEach { styleToolbarClipboardBar(it) }
                 refreshToolboxEntryViews()
             }
         }
@@ -273,14 +283,23 @@ internal object DbResourceHooks {
                         applyCornerIfGradient(bg, settings.candidateBgCorner * view.resources.displayMetrics.density)
                     }
                 }
-                if (settings.useSfProFont) {
-                    val assets = runCatching(getModuleAssets).getOrNull()
-                    if (assets != null) {
-                        val weight = if (state == 1) 550 else 400
-                        SfSymbols.getTypeface(assets, weight = weight, hostResources = view.resources)?.let {
-                            view.typeface = it
+                when (settings.fontMode) {
+                    FONT_MODE_SF_PRO -> {
+                        val assets = runCatching(getModuleAssets).getOrNull()
+                        if (assets != null) {
+                            val weight = if (state == 1) 550 else 400
+                            SfSymbols.getTypeface(assets, weight = weight, hostResources = view.resources)?.let {
+                                view.typeface = it
+                            }
                         }
                     }
+                    FONT_MODE_SYSTEM -> {
+                        val weight = if (state == 1) 550 else 400
+                        view.typeface = runCatching {
+                            Typeface.create(Typeface.DEFAULT, weight, false)
+                        }.getOrDefault(Typeface.DEFAULT)
+                    }
+                    FONT_MODE_DOUBAO -> Unit
                 }
             }
 
@@ -297,6 +316,7 @@ internal object DbResourceHooks {
                     val root = param.thisObject as? ViewGroup ?: return@hookAfter
                     synchronized(candidateListViews) { candidateListViews.add(root) }
                     applyCandidateMargins(root)
+                    DbPinyinEditHooks.attachToCandidateListView(root)
                 }
             }
             Log.i("Success: Hook Doubao candidate views")
@@ -364,6 +384,29 @@ internal object DbResourceHooks {
         }
         if (recycler.paddingStart != startPx) {
             recycler.setPaddingRelative(startPx, recycler.paddingTop, recycler.paddingEnd, recycler.paddingBottom)
+        }
+        // 拼音滚动容器不裁剪内边距，防止不同字体下字母上下沿被切
+        if (pScrollId != 0) {
+            (root.findViewById<View>(pScrollId) as? ViewGroup)?.let { scroll ->
+                if (scroll.clipToPadding) scroll.clipToPadding = false
+            }
+        }
+        // 同步候选栏拼音文本排版与字体（仅系统字体模式替换，避免 SF Pro 较大行高裁切窄拼音条）
+        val pinyinHighlightId = root.resources.getIdentifier("candidate_pinyin_highlight_text", "id", DOUBAO_PACKAGE)
+        val pinyinNormalId = root.resources.getIdentifier("candidate_pinyin_normal_text", "id", DOUBAO_PACKAGE)
+        val systemTf = if (settings.fontMode == FONT_MODE_SYSTEM) {
+            runCatching { Typeface.create(Typeface.DEFAULT, 400, false) }.getOrDefault(Typeface.DEFAULT)
+        } else null
+        listOf(pinyinHighlightId, pinyinNormalId).forEach { id ->
+            if (id != 0) {
+                root.findViewById<TextView>(id)?.let { tv ->
+                    tv.includeFontPadding = false
+                    tv.gravity = Gravity.CENTER_VERTICAL
+                    if (systemTf != null) {
+                        tv.typeface = systemTf
+                    }
+                }
+            }
         }
     }
 
@@ -478,6 +521,9 @@ internal object DbResourceHooks {
             }
             if (child is ViewGroup) reconcileToolbarButtons(child)
         }
+        if (synchronized(idleViews) { group in idleViews }) {
+            syncIdleViewsForClipboardBar()
+        }
     }
 
     private fun applyToolbarButtonOpacityAndContour(view: View) {
@@ -490,6 +536,171 @@ internal object DbResourceHooks {
                 view.addOnLayoutChangeListener(contour)
                 view.overlay.add(contour)
             }
+        }
+    }
+
+    /** 将豆包原生顶部剪贴板复制提示栏融进液态玻璃底板，并直接联动隐藏/恢复所有 CandidateIdleView 避免叠字。 */
+    private fun hookToolbarClipboardView() {
+        runCatching {
+            val clipClass = loadClassOrNull(TOOLBAR_CLIPBOARD_VIEW) ?: run {
+                Log.i("Skip: ToolbarClipboardLayoutImpl not found")
+                return
+            }
+            clipClass.declaredMethods.filter {
+                it.name == "onAttachedToWindow" || it.name == "getView" ||
+                    it.name == "l" || it.name == "m" || it.name == "n"
+            }.forEach { method ->
+                method.hookAfter { param ->
+                    val root = param.thisObject as? ViewGroup ?: return@hookAfter
+                    synchronized(clipboardBarViews) { clipboardBarViews.add(root) }
+                    styleToolbarClipboardBar(root)
+                    syncIdleViewsForClipboardBar(anchor = root)
+                }
+            }
+            clipClass.declaredMethods.filter {
+                it.name == "onDetachedFromWindow"
+            }.forEach { method ->
+                method.hookBefore { param ->
+                    val root = param.thisObject as? ViewGroup ?: return@hookBefore
+                    syncIdleViewsForClipboardBar(excludeClipBar = root)
+                    mainHandler.post { syncIdleViewsForClipboardBar() }
+                }
+            }
+            clipClass.declaredMethods.filter {
+                it.name == "dismiss" || it.name == "release" || it.name.equals("hide", ignoreCase = true)
+            }.forEach { method ->
+                method.hookAfter { param ->
+                    val root = param.thisObject as? ViewGroup ?: return@hookAfter
+                    syncIdleViewsForClipboardBar(excludeClipBar = root)
+                    mainHandler.post { syncIdleViewsForClipboardBar() }
+                }
+            }
+            runCatching {
+                View::class.java.getMethod("setVisibility", Int::class.javaPrimitiveType).hookAfter { param ->
+                    val view = param.thisObject as? ViewGroup ?: return@hookAfter
+                    if (clipClass.isInstance(view)) {
+                        val vis = param[0] as? Int ?: View.GONE
+                        syncIdleViewsForClipboardBar(
+                            excludeClipBar = if (vis != View.VISIBLE) view else null,
+                            anchor = view
+                        )
+                    }
+                }
+            }
+            Log.i("Success: Hook Doubao ToolbarClipboardLayoutImpl glass styling")
+        }.onFailure {
+            Log.i("Skip: ToolbarClipboardLayoutImpl hook failed (${it.message})")
+        }
+    }
+
+    private fun collectIdleViewsFromAncestors(anchor: View) {
+        var top: View = anchor
+        var depth = 0
+        while (depth < 4) {
+            val parent = top.parent as? ViewGroup ?: break
+            top = parent
+            depth++
+        }
+        val root = top as? ViewGroup ?: return
+        fun scan(group: ViewGroup) {
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (child is ViewGroup) {
+                    val cls = child.javaClass
+                    if (cls.name == CANDIDATE_IDLE_VIEW || cls.simpleName == "CandidateIdleView") {
+                        synchronized(idleViews) { idleViews.add(child) }
+                    } else {
+                        scan(child)
+                    }
+                }
+            }
+        }
+        scan(root)
+    }
+
+    private fun syncIdleViewsForClipboardBar(excludeClipBar: ViewGroup? = null, anchor: View? = null) {
+        if (anchor != null && synchronized(idleViews) { idleViews.isEmpty() }) {
+            collectIdleViewsFromAncestors(anchor)
+        }
+        val shouldHide = synchronized(clipboardBarViews) {
+            clipboardBarViews.any { bar ->
+                bar !== excludeClipBar && bar.isAttachedToWindow && bar.visibility == View.VISIBLE
+            }
+        }
+        if (shouldHide) {
+            if (anchor != null) {
+                val parent = anchor.parent as? ViewGroup
+                if (parent != null) {
+                    for (i in 0 until parent.childCount) {
+                        val sib = parent.getChildAt(i)
+                        if (sib === anchor || sib !is ViewGroup) continue
+                        val cls = sib.javaClass
+                        if (cls.name == CANDIDATE_IDLE_VIEW || cls.simpleName == "CandidateIdleView") {
+                            synchronized(idleViews) { idleViews.add(sib) }
+                        }
+                    }
+                }
+            }
+            val currentIdles = synchronized(idleViews) { idleViews.toList() }
+            currentIdles.forEach { idle ->
+                if (idle.alpha != 0f) idle.alpha = 0f
+                synchronized(hiddenIdleViews) { hiddenIdleViews.add(idle) }
+            }
+        } else {
+            val toRestore = synchronized(hiddenIdleViews) {
+                val list = hiddenIdleViews.toList()
+                hiddenIdleViews.clear()
+                list
+            }
+            toRestore.forEach { idle ->
+                if (idle.alpha != 1f) idle.alpha = 1f
+            }
+        }
+    }
+
+    private fun styleToolbarClipboardBar(root: ViewGroup) {
+        runCatching {
+            val isDark = DbTypeSettings.isHostDarkMode(root.resources)
+            val dm = root.resources.displayMetrics
+            fun dp(v: Float): Int = (v * dm.density).roundToInt().coerceAtLeast(1)
+
+            // 清空根 FrameLayout 的实心背景（navigation_bar_normal），直接透出 DbWindowHooks 液态玻璃底板
+            if (root.background != null) root.background = null
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                if (child.background != null) child.background = null
+            }
+
+            val containerId = root.resources.getIdentifier("toolbar_clipboard_content_container", "id", DOUBAO_PACKAGE)
+            val container = (if (containerId != 0) root.findViewById<View>(containerId) else null) ?: return
+            val capsuleBg = if (isDark) 0x33FFFFFF else 0xA8FFFFFF.toInt()
+            val strokeColor = if (isDark) 0x28FFFFFF else 0x1A000000
+            container.background = GradientDrawable().apply {
+                cornerRadius = dp(12f).toFloat()
+                setColor(capsuleBg)
+                setStroke(dp(0.75f), strokeColor)
+            }
+            val lp = container.layoutParams
+            if (lp is ViewGroup.MarginLayoutParams) {
+                val mh = dp(8f)
+                val mv = dp(3f)
+                if (lp.leftMargin != mh || lp.rightMargin != mh || lp.topMargin != mv || lp.bottomMargin != mv) {
+                    lp.setMargins(mh, mv, mh, mv)
+                    container.layoutParams = lp
+                }
+            }
+            // 将内部文字与分割线同步适配深浅色调
+            val dividerIds = listOf(
+                "toolbar_clipboard_word_segmentation_divider",
+                "toolbar_clipboard_smart_organize_divider",
+                "toolbar_clipboard_close_divider"
+            )
+            val divColor = if (isDark) 0x26FFFFFF else 0x1F000000
+            dividerIds.forEach { idName ->
+                val id = root.resources.getIdentifier(idName, "id", DOUBAO_PACKAGE)
+                if (id != 0) root.findViewById<View>(id)?.setBackgroundColor(divColor)
+            }
+            syncIdleViewsForClipboardBar(anchor = root)
         }
     }
 
@@ -682,8 +893,15 @@ internal object DbResourceHooks {
             view.overlay.remove(contour)
         }
         toolbarContours.clear()
+        val toRestore = synchronized(hiddenIdleViews) {
+            val list = hiddenIdleViews.toList()
+            hiddenIdleViews.clear()
+            list
+        }
+        toRestore.forEach { it.alpha = 1f }
         synchronized(idleViews) { idleViews.clear() }
         synchronized(candidateListViews) { candidateListViews.clear() }
+        synchronized(clipboardBarViews) { clipboardBarViews.clear() }
         synchronized(toolboxViews) { toolboxViews.clear() }
         synchronized(longClickBoundLogos) { longClickBoundLogos.clear() }
         synchronized(resourcePackageCache) { resourcePackageCache.clear() }

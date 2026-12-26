@@ -14,16 +14,23 @@ import com.zhengnan.dbtype.xposed.Log
 import com.zhengnan.dbtype.xposed.hookAfter
 import com.zhengnan.dbtype.xposed.hookBefore
 import com.zhengnan.dbtype.xposed.loadClassOrNull
+import java.lang.reflect.Method
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
 /**
- * 语音识别自动 AI 润色 Hook（基于豆包输入法 1.5.10 字节码实测调用链）。
+ * 语音识别自动 AI 润色 Hook（兼容豆包输入法 1.5.10 / 1.5.11）。
  * 使用线程局部调用栈严格隔离语音整理路径，仅在语音自动整理时接管并抑制原生整理。
  */
 internal object DbAiVoicePolishHooks {
-    private const val SPEECH_ENTRY_CLASS = "com.bytedance.android.input.speech.w1\$a"
-    private const val ORGANIZE_SWITCH_CLASS = "com.bytedance.android.input.smart_organize.o1"
+    private val SPEECH_ENTRY_CANDIDATES = listOf(
+        "com.bytedance.android.input.speech.y1\$a",
+        "com.bytedance.android.input.speech.w1\$a"
+    )
+    private val ORGANIZE_SWITCH_CANDIDATES = listOf(
+        "com.bytedance.android.input.smart_organize.n1",
+        "com.bytedance.android.input.smart_organize.o1"
+    )
     private const val ORGANIZE_WORKER_CLASS = "com.bytedance.android.input.smart_organize.y3"
     private const val ORGANIZE_RESULT_CLASS = "com.bytedance.android.input.smart_organize.z3\$a"
     private const val FALLBACK_REASON_ENUM = "com.bytedance.android.input.smart_organize.SmartOrganizeFallbackReason"
@@ -40,8 +47,13 @@ internal object DbAiVoicePolishHooks {
         disabledFallbackInstance = buildDisabledFallback()
 
         var hookedCount = 0
+        val workerClass = loadClassOrNull(ORGANIZE_WORKER_CLASS)
+        val workerMethod = workerClass?.declaredMethods?.firstOrNull {
+            it.name == "g" && it.parameterCount == 7
+        }
+
         runCatching {
-            val entryClass = loadClassOrNull(SPEECH_ENTRY_CLASS) ?: error("speech entry not found")
+            val entryClass = resolveSpeechEntryClass(workerMethod) ?: error("speech entry not found")
             val invokeMethod = entryClass.getDeclaredMethod("invokeSuspend", Any::class.java)
             invokeMethod.hookBefore {
                 inVoiceOrganizeStack.get()?.addLast(true)
@@ -50,32 +62,28 @@ internal object DbAiVoicePolishHooks {
                 val stack = inVoiceOrganizeStack.get()
                 if (stack != null && stack.isNotEmpty()) stack.removeLast()
             }
+            Log.i("Success: Resolved voice polish entry (${entryClass.name}.invokeSuspend)")
             hookedCount++
         }.onFailure {
             Log.i("Skip: Doubao voice polish entry hook mismatch (${it.message})")
         }
 
         runCatching {
-            val switchClass = loadClassOrNull(ORGANIZE_SWITCH_CLASS) ?: error("organize switch not found")
-            val method = switchClass.declaredMethods.firstOrNull {
-                it.name == "b" && it.parameterCount == 0 && it.returnType == Boolean::class.javaPrimitiveType
-            } ?: error("o1.b()Z not found")
+            val method = resolveOrganizeSwitchMethod() ?: error("organize switch b()Z not found")
             method.hookBefore { param ->
                 if (isInVoiceOrganizeStack() && isVoicePolishActive()) {
                     param.result = true
                 }
             }
+            Log.i("Success: Resolved voice polish switch (${method.declaringClass.name}.${method.name})")
             hookedCount++
         }.onFailure {
             Log.i("Skip: Doubao voice polish switch hook mismatch (${it.message})")
         }
 
         runCatching {
-            val workerClass = loadClassOrNull(ORGANIZE_WORKER_CLASS) ?: error("organize worker not found")
-            val workerMethod = workerClass.declaredMethods.firstOrNull {
-                it.name == "g" && it.parameterCount == 7
-            } ?: error("y3.g(7 params) not found")
-            workerMethod.hookBefore { param ->
+            val wm = workerMethod ?: error("y3.g(7 params) not found")
+            wm.hookBefore { param ->
                 if (!isInVoiceOrganizeStack() || !isVoicePolishActive()) return@hookBefore
                 val voiceText = extractVoiceText(param.args)
                 if (voiceText.isNullOrBlank()) return@hookBefore
@@ -92,6 +100,47 @@ internal object DbAiVoicePolishHooks {
         }
 
         Log.i("Success: Installed $hookedCount/3 Doubao voice auto-polish hooks")
+    }
+
+    private fun resolveSpeechEntryClass(workerMethod: Method?): Class<*>? {
+        val paramClass = workerMethod?.parameterTypes?.getOrNull(6)
+        if (paramClass != null) {
+            val derived = runCatching { paramClass.enclosingClass }.getOrNull()
+                ?: paramClass.name.takeIf { it.endsWith("\$a") }
+                    ?.removeSuffix("\$a")
+                    ?.let { loadClassOrNull(it) }
+            if (derived != null && hasInvokeSuspend(derived)) {
+                return derived
+            }
+        }
+        return SPEECH_ENTRY_CANDIDATES.firstNotNullOfOrNull { name ->
+            loadClassOrNull(name)?.takeIf(::hasInvokeSuspend)
+        }
+    }
+
+    private fun hasInvokeSuspend(cls: Class<*>): Boolean =
+        runCatching { cls.getDeclaredMethod("invokeSuspend", Any::class.java) }.isSuccess
+
+    private fun resolveOrganizeSwitchMethod(): Method? {
+        for (name in ORGANIZE_SWITCH_CANDIDATES) {
+            val cls = loadClassOrNull(name) ?: continue
+            // 严格校验结构指纹（0 字段 + a(String, List)Z + b()Z），防止误命中 1.5.11 的新版 o1
+            if (cls.declaredFields.isNotEmpty()) continue
+            val hasA = cls.declaredMethods.any { m ->
+                m.name == "a" &&
+                    m.parameterCount == 2 &&
+                    m.parameterTypes[0] == String::class.java &&
+                    List::class.java.isAssignableFrom(m.parameterTypes[1]) &&
+                    m.returnType == Boolean::class.javaPrimitiveType
+            }
+            val methodB = cls.declaredMethods.firstOrNull { m ->
+                m.name == "b" &&
+                    m.parameterCount == 0 &&
+                    m.returnType == Boolean::class.javaPrimitiveType
+            }
+            if (hasA && methodB != null) return methodB
+        }
+        return null
     }
 
     private fun isInVoiceOrganizeStack(): Boolean {

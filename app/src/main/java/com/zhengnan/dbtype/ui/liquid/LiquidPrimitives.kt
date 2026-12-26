@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +115,7 @@ import kotlin.math.sin
 import kotlin.math.tanh
 
 val LocalReduceLiquidGlass = staticCompositionLocalOf { false }
+val LocalDbUiDark = staticCompositionLocalOf<Boolean?> { null }
 
 suspend fun PointerInputScope.inspectDragGestures(
     onDragStart: (down: PointerInputChange) -> Unit = {},
@@ -354,7 +356,7 @@ fun LiquidGlassCard(
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 24.dp,
-    isDark: Boolean = isSystemInDarkTheme(),
+    isDark: Boolean = LocalDbUiDark.current ?: isSystemInDarkTheme(),
     tint: Color = if (isDark) Color(0xFF141824).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.58f),
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -487,7 +489,7 @@ fun LiquidToggle(
     modifier: Modifier = Modifier,
     accentColor: Color = Color(0xFF34C759)
 ) {
-    val isLightTheme = !isSystemInDarkTheme()
+    val isLightTheme = !(LocalDbUiDark.current ?: isSystemInDarkTheme())
     val trackColor = if (isLightTheme) Color(0xFF787878).copy(0.22f) else Color(0xFF787880).copy(0.38f)
 
     val latestSelected by rememberUpdatedState(selected)
@@ -621,13 +623,16 @@ fun LiquidSlider(
     accentColor: Color = Color(0xFF0088FF)
 ) {
     val reduceGlass = LocalReduceLiquidGlass.current
-    val isLightTheme = !isSystemInDarkTheme()
+    val isLightTheme = !(LocalDbUiDark.current ?: isSystemInDarkTheme())
     val trackColor = if (isLightTheme) Color(0xFF787878).copy(0.22f) else Color(0xFF787880).copy(0.38f)
     val trackBackdrop = rememberLayerBackdrop()
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
 
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(40.dp),
+        modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .systemGestureExclusion(),
         contentAlignment = Alignment.CenterStart
     ) {
         val trackWidth = constraints.maxWidth.coerceAtLeast(1)
@@ -820,7 +825,7 @@ fun LiquidBottomTabs(
     content: @Composable RowScope.() -> Unit
 ) {
     val reduceGlass = LocalReduceLiquidGlass.current
-    val isLightTheme = !isSystemInDarkTheme()
+    val isLightTheme = !(LocalDbUiDark.current ?: isSystemInDarkTheme())
     val containerColor = if (isLightTheme) Color(0xFFFAFAFA).copy(if (reduceGlass) 0.88f else 0.45f)
     else Color(0xFF141822).copy(if (reduceGlass) 0.88f else 0.55f)
     val tabsBackdrop = rememberLayerBackdrop()

@@ -19,6 +19,10 @@ const val KEY_COLOR_ID = "key_color"
 const val FUNC_KEY_COLOR_ID = "func_key_color"
 const val BACKGROUND_COLOR_ID = "background_color"
 
+const val FONT_MODE_SF_PRO = "sf_pro"
+const val FONT_MODE_SYSTEM = "system"
+const val FONT_MODE_DOUBAO = "doubao"
+
 enum class ColorGroupMode {
     Direct,
     HueShift
@@ -99,6 +103,7 @@ object DbTypeSettings {
     private const val KEY_EDGE_HIGHLIGHT_ENABLED = "edge_highlight_enabled"
     private const val KEY_EDGE_HIGHLIGHT_INTENSITY = "edge_highlight_intensity"
     private const val KEY_USE_SF_PRO_FONT = "use_sf_pro_font"
+    private const val KEY_FONT_MODE = "font_mode"
     private const val KEY_USE_SF_SYMBOLS = "use_sf_symbols"
     private const val KEY_BLANK_SPACE_KEY = "blank_space_key"
     private const val KEY_ACTION_KEY_ICON = "action_key_icon"
@@ -150,6 +155,11 @@ object DbTypeSettings {
     private const val KEY_AI_VOICE_PROMPT = "ai_voice_prompt"
     private const val KEY_AI_CLIP_BACKUP = "ai_clip_backup"
     private const val KEY_AI_DEBUG_LOG_ENABLED = "ai_debug_log_enabled"
+    private const val KEY_FEATURE_MIUI_BOTTOM_BAR = "feature_miui_bottom_bar"
+    private const val KEY_FEATURE_PINYIN_EDIT = "feature_pinyin_edit"
+    private const val KEY_FEATURE_GERMAN_UMLAUT = "feature_german_umlaut"
+    private const val KEY_GERMAN_UMLAUT_ENGLISH_ONLY = "german_umlaut_english_only"
+    private const val KEY_GERMAN_UMLAUT_SHOW_SILKSCREEN = "german_umlaut_show_silkscreen"
 
     const val DEFAULT_LIGHT_BG = 0xBDD4D4D4.toInt()
     const val DEFAULT_DARK_BG = 0x40000000
@@ -201,6 +211,7 @@ object DbTypeSettings {
         val edgeHighlightEnabled: Boolean,
         val edgeHighlightIntensity: Int,
         val useSfProFont: Boolean,
+        val fontMode: String = if (useSfProFont) FONT_MODE_SF_PRO else FONT_MODE_DOUBAO,
         val useSfSymbols: Boolean,
         val blankSpaceKey: Boolean,
         val actionKeyIcon: Boolean,
@@ -217,22 +228,30 @@ object DbTypeSettings {
         val glassOverrides: GlassMaterialOverrides = GlassMaterialOverrides(),
         val followingColors: Set<String> = emptySet()
     ) {
-        fun normalized(isDark: Boolean): Snapshot = copy(
-            blurRadius = blurRadius.coerceIn(0, 100),
-            cornerRadius = cornerRadius.coerceIn(0, MAX_CORNER_RADIUS),
-            keyCornerRadius = keyCornerRadius.coerceIn(0, MAX_KEY_CORNER_RADIUS),
-            edgeHighlightIntensity = edgeHighlightIntensity.coerceIn(0, 200),
-            candidateBgAlpha = candidateBgAlpha.coerceIn(0, 255),
-            candidateBgCorner = candidateBgCorner.coerceIn(0f, MAX_CANDIDATE_BG_CORNER.toFloat()),
-            candidateLeftMarginDp = candidateLeftMarginDp.coerceIn(0, 48),
-            candidatePinyinMarginDp = candidatePinyinMarginDp.coerceIn(0, 48),
-            toolbarIconBgOpacity = toolbarIconBgOpacity.coerceIn(0, 255),
-            iconScale = iconScale.coerceIn(MIN_ICON_SCALE, MAX_ICON_SCALE),
-            appearanceColors = DbAppearanceColorGroups.groups.associate { group ->
-                group.id to (appearanceColors[group.id] ?: group.defaultColor(isDark))
-            },
-            followingColors = followingColors.filterTo(mutableSetOf()) { it in colorIds }
-        )
+        fun normalized(isDark: Boolean): Snapshot {
+            val normalizedFontMode = when (fontMode) {
+                FONT_MODE_SF_PRO, FONT_MODE_SYSTEM, FONT_MODE_DOUBAO -> fontMode
+                else -> if (useSfProFont) FONT_MODE_SF_PRO else FONT_MODE_DOUBAO
+            }
+            return copy(
+                blurRadius = blurRadius.coerceIn(0, 100),
+                cornerRadius = cornerRadius.coerceIn(0, MAX_CORNER_RADIUS),
+                keyCornerRadius = keyCornerRadius.coerceIn(0, MAX_KEY_CORNER_RADIUS),
+                edgeHighlightIntensity = edgeHighlightIntensity.coerceIn(0, 200),
+                useSfProFont = normalizedFontMode == FONT_MODE_SF_PRO,
+                fontMode = normalizedFontMode,
+                candidateBgAlpha = candidateBgAlpha.coerceIn(0, 255),
+                candidateBgCorner = candidateBgCorner.coerceIn(0f, MAX_CANDIDATE_BG_CORNER.toFloat()),
+                candidateLeftMarginDp = candidateLeftMarginDp.coerceIn(0, 48),
+                candidatePinyinMarginDp = candidatePinyinMarginDp.coerceIn(0, 48),
+                toolbarIconBgOpacity = toolbarIconBgOpacity.coerceIn(0, 255),
+                iconScale = iconScale.coerceIn(MIN_ICON_SCALE, MAX_ICON_SCALE),
+                appearanceColors = DbAppearanceColorGroups.groups.associate { group ->
+                    group.id to (appearanceColors[group.id] ?: group.defaultColor(isDark))
+                },
+                followingColors = followingColors.filterTo(mutableSetOf()) { it in colorIds }
+            )
+        }
     }
 
     data class Profiles(
@@ -270,7 +289,12 @@ object DbTypeSettings {
         val aiVoicePolishEnabled: Boolean = false,
         val aiVoicePrompt: String = DbAiClient.DEFAULT_VOICE_PROMPT,
         val aiClipBackup: Boolean = true,
-        val aiDebugLogEnabled: Boolean = false
+        val aiDebugLogEnabled: Boolean = false,
+        val featureMiuiBottomBar: Boolean = false,
+        val featurePinyinEdit: Boolean = true,
+        val featureGermanUmlaut: Boolean = false,
+        val germanUmlautEnglishOnly: Boolean = false,
+        val germanUmlautShowSilkscreen: Boolean = true
     ) {
         private val resolvedLight by lazy { resolveProfile(light, dark, isDark = false) }
         private val resolvedDark by lazy { resolveProfile(dark, light, isDark = true) }
@@ -495,6 +519,11 @@ object DbTypeSettings {
         put(KEY_AI_VOICE_PROMPT, norm.aiVoicePrompt)
         put(KEY_AI_CLIP_BACKUP, norm.aiClipBackup)
         put(KEY_AI_DEBUG_LOG_ENABLED, norm.aiDebugLogEnabled)
+        put(KEY_FEATURE_MIUI_BOTTOM_BAR, norm.featureMiuiBottomBar)
+        put(KEY_FEATURE_PINYIN_EDIT, norm.featurePinyinEdit)
+        put(KEY_FEATURE_GERMAN_UMLAUT, norm.featureGermanUmlaut)
+        put(KEY_GERMAN_UMLAUT_ENGLISH_ONLY, norm.germanUmlautEnglishOnly)
+        put(KEY_GERMAN_UMLAUT_SHOW_SILKSCREEN, norm.germanUmlautShowSilkscreen)
 
         fun writeSnapshot(prefix: String, s: Snapshot) {
             fun p(k: String, v: Any) = put(prefix + k, v)
@@ -509,7 +538,8 @@ object DbTypeSettings {
             p(KEY_HIDE_KEY_BACKGROUND, s.hideKeyBackground)
             p(KEY_EDGE_HIGHLIGHT_ENABLED, s.edgeHighlightEnabled)
             p(KEY_EDGE_HIGHLIGHT_INTENSITY, s.edgeHighlightIntensity)
-            p(KEY_USE_SF_PRO_FONT, s.useSfProFont)
+            p(KEY_USE_SF_PRO_FONT, s.fontMode == FONT_MODE_SF_PRO)
+            p(KEY_FONT_MODE, s.fontMode)
             p(KEY_USE_SF_SYMBOLS, s.useSfSymbols)
             p(KEY_BLANK_SPACE_KEY, s.blankSpaceKey)
             p(KEY_ACTION_KEY_ICON, s.actionKeyIcon)
@@ -548,37 +578,42 @@ object DbTypeSettings {
             val prefix = if (isDark) DARK_PREFIX else LIGHT_PREFIX
             val m = entries.filter { it.key.startsWith(prefix) }
                 .associate { it.key.removePrefix(prefix) to it.value }
-            return Snapshot(
-                backgroundColor = m[BACKGROUND_COLOR_ID] as? Int ?: if (isDark) DEFAULT_DARK_BG else DEFAULT_LIGHT_BG,
-                blurRadius = m[KEY_BLUR_RADIUS] as? Int ?: DEFAULT_BLUR_RADIUS,
-                cornerRadius = m[KEY_CORNER_RADIUS] as? Int ?: DEFAULT_CORNER_RADIUS,
-                keyCornerRadius = m[KEY_KEY_CORNER_RADIUS] as? Int ?: DEFAULT_KEY_CORNER_RADIUS,
-                smoothCorners = m[KEY_SMOOTH_CORNERS] as? Boolean ?: true,
-                removeKeyShadow = m[KEY_REMOVE_KEY_SHADOW] as? Boolean ?: true,
-                removeKeyBorder = m[KEY_REMOVE_KEY_BORDER] as? Boolean ?: true,
-                hideKeyBackground = m[KEY_HIDE_KEY_BACKGROUND] as? Boolean ?: false,
-                edgeHighlightEnabled = m[KEY_EDGE_HIGHLIGHT_ENABLED] as? Boolean ?: DEFAULT_EDGE_HIGHLIGHT_ENABLED,
-                edgeHighlightIntensity = m[KEY_EDGE_HIGHLIGHT_INTENSITY] as? Int ?: DEFAULT_EDGE_HIGHLIGHT_INTENSITY,
-                useSfProFont = m[KEY_USE_SF_PRO_FONT] as? Boolean ?: true,
-                useSfSymbols = m[KEY_USE_SF_SYMBOLS] as? Boolean ?: true,
-                blankSpaceKey = m[KEY_BLANK_SPACE_KEY] as? Boolean ?: true,
-                actionKeyIcon = m[KEY_ACTION_KEY_ICON] as? Boolean ?: true,
-                candidateBgAlpha = m[KEY_CANDIDATE_BG_ALPHA] as? Int ?: DEFAULT_CANDIDATE_BG_ALPHA,
-                candidateBgCorner = m[KEY_CANDIDATE_BG_CORNER] as? Float ?: DEFAULT_CANDIDATE_BG_CORNER,
-                candidateLeftMarginDp = m[KEY_CANDIDATE_LEFT_MARGIN_DP] as? Int ?: DEFAULT_CANDIDATE_LEFT_MARGIN_DP,
-                candidatePinyinMarginDp = m[KEY_CANDIDATE_PINYIN_MARGIN_DP] as? Int ?: DEFAULT_CANDIDATE_PINYIN_MARGIN_DP,
-                toolbarIconBgOpacity = m[KEY_TOOLBAR_ICON_BG_OPACITY] as? Int ?: DEFAULT_TOOLBAR_ICON_BG_OPACITY,
-                customLogoEnabled = m[KEY_CUSTOM_LOGO_ENABLED] as? Boolean ?: false,
-                customIconPath = m[KEY_CUSTOM_ICON_PATH] as? String ?: "",
-                iconScale = m[KEY_ICON_SCALE] as? Float ?: DEFAULT_ICON_SCALE,
-                appearanceColors = DbAppearanceColorGroups.groups.associate { group ->
-                    group.id to (m[KEY_COLOR_PREFIX + group.id] as? Int ?: group.defaultColor(isDark))
-                },
-                hyperMaterialEnabled = m[KEY_HYPER_MATERIAL_ENABLED] as? Boolean ?: false,
-                glassOverrides = GlassMaterialOverrides.read(m),
-                followingColors = (m[KEY_FOLLOWING_COLORS] as? String).orEmpty()
-                    .split(',').filter { it.isNotBlank() }.toSet()
-            ).normalized(isDark)
+                val rawUseSf = m[KEY_USE_SF_PRO_FONT] as? Boolean ?: true
+                val rawFontMode = (m[KEY_FONT_MODE] as? String)?.takeIf {
+                    it == FONT_MODE_SF_PRO || it == FONT_MODE_SYSTEM || it == FONT_MODE_DOUBAO
+                } ?: if (rawUseSf) FONT_MODE_SF_PRO else FONT_MODE_DOUBAO
+                return Snapshot(
+                    backgroundColor = m[BACKGROUND_COLOR_ID] as? Int ?: if (isDark) DEFAULT_DARK_BG else DEFAULT_LIGHT_BG,
+                    blurRadius = m[KEY_BLUR_RADIUS] as? Int ?: DEFAULT_BLUR_RADIUS,
+                    cornerRadius = m[KEY_CORNER_RADIUS] as? Int ?: DEFAULT_CORNER_RADIUS,
+                    keyCornerRadius = m[KEY_KEY_CORNER_RADIUS] as? Int ?: DEFAULT_KEY_CORNER_RADIUS,
+                    smoothCorners = m[KEY_SMOOTH_CORNERS] as? Boolean ?: true,
+                    removeKeyShadow = m[KEY_REMOVE_KEY_SHADOW] as? Boolean ?: true,
+                    removeKeyBorder = m[KEY_REMOVE_KEY_BORDER] as? Boolean ?: true,
+                    hideKeyBackground = m[KEY_HIDE_KEY_BACKGROUND] as? Boolean ?: false,
+                    edgeHighlightEnabled = m[KEY_EDGE_HIGHLIGHT_ENABLED] as? Boolean ?: DEFAULT_EDGE_HIGHLIGHT_ENABLED,
+                    edgeHighlightIntensity = m[KEY_EDGE_HIGHLIGHT_INTENSITY] as? Int ?: DEFAULT_EDGE_HIGHLIGHT_INTENSITY,
+                    useSfProFont = rawFontMode == FONT_MODE_SF_PRO,
+                    fontMode = rawFontMode,
+                    useSfSymbols = m[KEY_USE_SF_SYMBOLS] as? Boolean ?: true,
+                    blankSpaceKey = m[KEY_BLANK_SPACE_KEY] as? Boolean ?: true,
+                    actionKeyIcon = m[KEY_ACTION_KEY_ICON] as? Boolean ?: true,
+                    candidateBgAlpha = m[KEY_CANDIDATE_BG_ALPHA] as? Int ?: DEFAULT_CANDIDATE_BG_ALPHA,
+                    candidateBgCorner = m[KEY_CANDIDATE_BG_CORNER] as? Float ?: DEFAULT_CANDIDATE_BG_CORNER,
+                    candidateLeftMarginDp = m[KEY_CANDIDATE_LEFT_MARGIN_DP] as? Int ?: DEFAULT_CANDIDATE_LEFT_MARGIN_DP,
+                    candidatePinyinMarginDp = m[KEY_CANDIDATE_PINYIN_MARGIN_DP] as? Int ?: DEFAULT_CANDIDATE_PINYIN_MARGIN_DP,
+                    toolbarIconBgOpacity = m[KEY_TOOLBAR_ICON_BG_OPACITY] as? Int ?: DEFAULT_TOOLBAR_ICON_BG_OPACITY,
+                    customLogoEnabled = m[KEY_CUSTOM_LOGO_ENABLED] as? Boolean ?: false,
+                    customIconPath = m[KEY_CUSTOM_ICON_PATH] as? String ?: "",
+                    iconScale = m[KEY_ICON_SCALE] as? Float ?: DEFAULT_ICON_SCALE,
+                    appearanceColors = DbAppearanceColorGroups.groups.associate { group ->
+                        group.id to (m[KEY_COLOR_PREFIX + group.id] as? Int ?: group.defaultColor(isDark))
+                    },
+                    hyperMaterialEnabled = m[KEY_HYPER_MATERIAL_ENABLED] as? Boolean ?: false,
+                    glassOverrides = GlassMaterialOverrides.read(m),
+                    followingColors = (m[KEY_FOLLOWING_COLORS] as? String).orEmpty()
+                        .split(',').filter { it.isNotBlank() }.toSet()
+                ).normalized(isDark)
         }
         return Profiles(
             light = readSnapshot(false),
@@ -618,7 +653,12 @@ object DbTypeSettings {
             aiVoicePolishEnabled = this[KEY_AI_VOICE_POLISH_ENABLED] as? Boolean ?: false,
             aiVoicePrompt = (this[KEY_AI_VOICE_PROMPT] as? String) ?: DbAiClient.DEFAULT_VOICE_PROMPT,
             aiClipBackup = this[KEY_AI_CLIP_BACKUP] as? Boolean ?: true,
-            aiDebugLogEnabled = this[KEY_AI_DEBUG_LOG_ENABLED] as? Boolean ?: false
+            aiDebugLogEnabled = this[KEY_AI_DEBUG_LOG_ENABLED] as? Boolean ?: false,
+            featureMiuiBottomBar = this[KEY_FEATURE_MIUI_BOTTOM_BAR] as? Boolean ?: false,
+            featurePinyinEdit = this[KEY_FEATURE_PINYIN_EDIT] as? Boolean ?: true,
+            featureGermanUmlaut = this[KEY_FEATURE_GERMAN_UMLAUT] as? Boolean ?: false,
+            germanUmlautEnglishOnly = this[KEY_GERMAN_UMLAUT_ENGLISH_ONLY] as? Boolean ?: false,
+            germanUmlautShowSilkscreen = this[KEY_GERMAN_UMLAUT_SHOW_SILKSCREEN] as? Boolean ?: true
         ).normalized()
     }
 
@@ -634,6 +674,7 @@ object DbTypeSettings {
         edgeHighlightEnabled = DEFAULT_EDGE_HIGHLIGHT_ENABLED,
         edgeHighlightIntensity = DEFAULT_EDGE_HIGHLIGHT_INTENSITY,
         useSfProFont = true,
+        fontMode = FONT_MODE_SF_PRO,
         useSfSymbols = true,
         blankSpaceKey = true,
         actionKeyIcon = true,

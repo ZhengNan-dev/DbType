@@ -27,6 +27,9 @@ internal object DbDictHooks {
     private var remotePrefs: SharedPreferences? = null
 
     @Volatile
+    private var remotePrefsGroupProvider: ((String) -> SharedPreferences?)? = null
+
+    @Volatile
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     @Volatile
@@ -34,12 +37,13 @@ internal object DbDictHooks {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun hook(context: Context, remotePrefsProvider: () -> SharedPreferences?) {
+    fun hook(context: Context, prefsGroupProvider: (String) -> SharedPreferences?) {
         appContext = context.applicationContext ?: context
+        remotePrefsGroupProvider = prefsGroupProvider
         if (executor == null || executor?.isShutdown == true) {
             executor = Executors.newSingleThreadExecutor()
         }
-        val prefs = runCatching { remotePrefsProvider() }.getOrNull()
+        val prefs = runCatching { prefsGroupProvider(DbDictBridge.PREF_GROUP) }.getOrNull()
         if (prefs == null) {
             // 单包集成模式下无 RemotePreferences，仍保留 executor 供同进程直调 API 使用
             Log.i("Init: DbDictHooks direct-only mode (no RemotePreferences)")
@@ -47,7 +51,7 @@ internal object DbDictHooks {
         }
         attachPrefsListener(prefs)
         mainHandler.postDelayed({ processPendingIfAny() }, 2500L)
-        Log.i("Success: Hook Doubao dict bridge")
+        Log.i("Success: Hook Doubao dict bridge (sharded)")
     }
 
     private fun ensureDirectContext(context: Context): Context {
@@ -188,23 +192,41 @@ internal object DbDictHooks {
         jniClass: Class<*>,
         jni: Any
     ) {
-        val chunkCount = prefs.getInt(DbDictBridge.KEY_CHUNK_COUNT, 0)
-        if (chunkCount <= 0) return
         val insertMethod = jniClass.getMethod("insertUsrClause", String::class.java)
         var imported = 0
-        for (i in 0 until chunkCount) {
-            val chunk = prefs.getString(DbDictBridge.KEY_CHUNK_PREFIX + i, "").orEmpty()
-            if (chunk.isEmpty()) continue
-            chunk.lineSequence().forEach { line ->
-                val word = line.trim()
-                if (word.isNotEmpty()) {
-                    insertMethod.invoke(jni, word)
-                    imported++
+        val shardCount = prefs.getInt(DbDictBridge.KEY_SHARD_COUNT, 0)
+        if (shardCount > 0) {
+            val provider = remotePrefsGroupProvider
+            for (i in 0 until shardCount) {
+                val shardPrefs = runCatching { provider?.invoke(DbDictBridge.SHARD_PREF_PREFIX + i) }.getOrNull() ?: continue
+                val payload = shardPrefs.getString(DbDictBridge.KEY_SHARD_WORDS, "").orEmpty()
+                if (payload.isEmpty()) continue
+                payload.lineSequence().forEach { line ->
+                    val word = line.trim()
+                    if (word.isNotEmpty()) {
+                        insertMethod.invoke(jni, word)
+                        imported++
+                    }
+                }
+            }
+        } else {
+            val chunkCount = prefs.getInt(DbDictBridge.KEY_CHUNK_COUNT, 0)
+            if (chunkCount <= 0) return
+            for (i in 0 until chunkCount) {
+                val chunk = prefs.getString(DbDictBridge.KEY_CHUNK_PREFIX + i, "").orEmpty()
+                if (chunk.isEmpty()) continue
+                chunk.lineSequence().forEach { line ->
+                    val word = line.trim()
+                    if (word.isNotEmpty()) {
+                        insertMethod.invoke(jni, word)
+                        imported++
+                    }
                 }
             }
         }
+        if (imported <= 0) return
         saveUserDict(jniClass, jni)
-        Log.i("DictBridge: imported $imported words into Doubao user dict")
+        Log.i("DictBridge: imported $imported words into Doubao user dict (shards=$shardCount)")
         showToast(ctx, "DbType：已写入豆包原生词库 $imported 条")
     }
 
@@ -281,6 +303,7 @@ internal object DbDictHooks {
         listener?.let { old -> runCatching { remotePrefs?.unregisterOnSharedPreferenceChangeListener(old) } }
         listener = null
         remotePrefs = null
+        remotePrefsGroupProvider = null
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { executor?.shutdownNow() }
         executor = null

@@ -106,6 +106,7 @@ internal object DbWindowHooks {
         var backgroundObserver: WeakReference<ViewTreeObserver>? = null,
         var backgroundLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null,
         var backgroundPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null,
+        var windowFocusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null,
         var backgroundUpdatePending: Boolean = false,
         var backgroundStyleDirty: Boolean = true,
         var backgroundStyle: BackgroundStyle? = null,
@@ -304,6 +305,15 @@ internal object DbWindowHooks {
                     onWindowStage(param.thisObject, "updateFullscreenMode")
                 }
             }
+            runCatching {
+                ims.getMethod("onConfigurationChanged", Configuration::class.java).hookAfter { param ->
+                    val state = getWindowState(param.thisObject)
+                    state.backgroundStyleDirty = true
+                    if (state.windowVisible) {
+                        scheduleWindowBlur(param.thisObject, refreshStyle = true)
+                    }
+                }
+            }
 
             doubaoService.getMethod(
                 "onComputeInsets",
@@ -382,7 +392,10 @@ internal object DbWindowHooks {
             state.computedVisibleImeHeightPx = visibleImeHeight
 
             if (visibleImeHeight <= COLLAPSED_IME_HEIGHT_THRESHOLD_PX) {
-                hideBackgroundCarrier(state)
+                // 切后台过渡帧窗口尚未真正隐藏时避免过早隐藏底板，防止切回瞬间透出深色背景
+                if (!service.isInputViewShown) {
+                    hideBackgroundCarrier(state)
+                }
                 return@runCatching
             }
             if (visibleImeHeight == previousVisibleImeHeight) return@runCatching
@@ -568,12 +581,26 @@ internal object DbWindowHooks {
                 }
             }
         }
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (!hasFocus) return@OnWindowFocusChangeListener
+            val svc = serviceRef.get() ?: return@OnWindowFocusChangeListener
+            if (svc.isInputViewShown) {
+                state.windowVisible = true
+                state.backgroundStyleDirty = true
+                state.backgroundUpdatePending = true
+                state.backgroundCarrier?.visibility = View.VISIBLE
+                svc.window?.window?.decorView?.invalidate()
+                DbKeyboardDrawHooks.invalidateAllKeyboardViews()
+            }
+        }
         state.backgroundDecorView = WeakReference(decorView)
         state.backgroundObserver = WeakReference(observer)
         state.backgroundLayoutListener = layoutListener
         state.backgroundPreDrawListener = preDrawListener
+        state.windowFocusListener = focusListener
         observer.addOnGlobalLayoutListener(layoutListener)
         observer.addOnPreDrawListener(preDrawListener)
+        observer.addOnWindowFocusChangeListener(focusListener)
         decorView.invalidate()
     }
 
@@ -888,7 +915,8 @@ internal object DbWindowHooks {
             density = style.density
         )
         val blurDrawable = if (!style.staticBackground && m.windowRadius > 0) {
-            createWindowBlurDrawable(carrier, m, style.cornerRadii)
+            val smoothCorners = DbTypeSettings.readSnapshotXposed(carrier.resources).smoothCorners
+            createWindowBlurDrawable(carrier, m, style.cornerRadii, smoothCorners)
         } else null
         if (blurDrawable != null) {
             carrier.background = blurDrawable
@@ -933,7 +961,8 @@ internal object DbWindowHooks {
     private fun createWindowBlurDrawable(
         carrier: View,
         material: DbGlassMaterial,
-        cornerRadii: DbCornerRadii
+        cornerRadii: DbCornerRadii,
+        smoothCorners: Boolean
     ): Drawable? = runCatching {
         val viewRoot = carrier.invokeMethodAs<Any>("getViewRootImpl") ?: return null
         val createBlur = viewRoot.javaClass.methods.firstOrNull {
@@ -943,6 +972,8 @@ internal object DbWindowHooks {
         val blurClass = blur.javaClass
         blurClass.getMethod("setBlurRadius", Int::class.javaPrimitiveType).invoke(blur, material.windowRadius)
         blurClass.getMethod("setColor", Int::class.javaPrimitiveType).invoke(blur, material.coating)
+        // 外层使用 G2 连续曲率轮廓裁切时，略微收敛硬件标准圆弧半径避免深色背景下拐角露双层细边
+        val factor = if (smoothCorners) 0.92f else 1.0f
         val fourArg = runCatching {
             blurClass.getMethod(
                 "setCornerRadius",
@@ -955,15 +986,15 @@ internal object DbWindowHooks {
         if (fourArg != null) {
             fourArg.invoke(
                 blur,
-                cornerRadii.topLeft,
-                cornerRadii.topRight,
-                cornerRadii.bottomLeft,
-                cornerRadii.bottomRight
+                cornerRadii.topLeft * factor,
+                cornerRadii.topRight * factor,
+                cornerRadii.bottomLeft * factor,
+                cornerRadii.bottomRight * factor
             )
         } else {
             runCatching {
                 blurClass.getMethod("setCornerRadius", Float::class.javaPrimitiveType)
-                    .invoke(blur, cornerRadii.topLeft)
+                    .invoke(blur, cornerRadii.topLeft * factor)
             }
         }
         material.applyWindowFilter(blur)
@@ -1117,11 +1148,13 @@ internal object DbWindowHooks {
         ).distinct().filter { it.isAlive }.forEach { observer ->
             state.backgroundLayoutListener?.let(observer::removeOnGlobalLayoutListener)
             state.backgroundPreDrawListener?.let(observer::removeOnPreDrawListener)
+            state.windowFocusListener?.let(observer::removeOnWindowFocusChangeListener)
         }
         state.backgroundDecorView = null
         state.backgroundObserver = null
         state.backgroundLayoutListener = null
         state.backgroundPreDrawListener = null
+        state.windowFocusListener = null
         state.backgroundUpdatePending = false
     }
 

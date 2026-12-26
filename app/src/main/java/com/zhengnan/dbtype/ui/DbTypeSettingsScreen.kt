@@ -44,8 +44,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputFilter
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.widget.EditText
+import com.zhengnan.dbtype.hook.MiuiBottomBarHooks
+import com.zhengnan.dbtype.settings.FONT_MODE_DOUBAO
+import com.zhengnan.dbtype.settings.FONT_MODE_SF_PRO
+import com.zhengnan.dbtype.settings.FONT_MODE_SYSTEM
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -116,6 +129,7 @@ import com.zhengnan.dbtype.ui.liquid.LiquidBottomTab
 import com.zhengnan.dbtype.ui.liquid.LiquidBottomTabs
 import com.zhengnan.dbtype.ui.liquid.LiquidButton
 import com.zhengnan.dbtype.ui.liquid.LiquidGlassCard
+import com.zhengnan.dbtype.ui.liquid.LocalDbUiDark
 import com.zhengnan.dbtype.ui.liquid.LocalReduceLiquidGlass
 import com.zhengnan.dbtype.ui.liquid.LiquidSlider
 import com.zhengnan.dbtype.ui.liquid.LiquidToggle
@@ -185,10 +199,11 @@ fun DbTypeSettingsScreen(context: Context) {
     val isHyperOsAvailable = remember(context) { DbHyperMaterial.isAvailable(context) }
     val isGlassOverridesAvailable = remember { DbHyperMaterial.areGlassOverridesAvailable() }
 
+    val uiDark = editingDark
     val currentSnapshot = profiles.profile(editingDark)
     val rawSnapshot = if (editingDark) profiles.dark else profiles.light
     val accentColor = Color(currentSnapshot.appearanceColors.getValue(BRAND_COLOR_ID))
-    val textColor = if (systemDark) Color(0xFFF5F5F7) else Color(0xFF1A1D24)
+    val textColor = if (uiDark) Color(0xFFF5F5F7) else Color(0xFF1A1D24)
     val subTextColor = textColor.copy(alpha = 0.65f)
     val rootBackdrop = rememberLayerBackdrop()
 
@@ -205,7 +220,10 @@ fun DbTypeSettingsScreen(context: Context) {
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    CompositionLocalProvider(LocalReduceLiquidGlass provides profiles.powerSaveReduceUiGlass) {
+    CompositionLocalProvider(
+        LocalReduceLiquidGlass provides profiles.powerSaveReduceUiGlass,
+        LocalDbUiDark provides uiDark
+    ) {
     Box(Modifier.fillMaxSize()) {
         // 动态网格流光背景层（供 Liquid Glass 采样与折射；精简模式时不采集离屏纹理）
         Box(
@@ -214,7 +232,7 @@ fun DbTypeSettingsScreen(context: Context) {
                 .let { if (profiles.powerSaveReduceUiGlass) it else it.layerBackdrop(rootBackdrop) }
                 .background(
                     Brush.verticalGradient(
-                        if (systemDark) {
+                        if (uiDark) {
                             listOf(Color(0xFF0A0F1D), Color(0xFF111827), Color(0xFF090D16))
                         } else {
                             listOf(Color(0xFFEAF2FF), Color(0xFFF6EEFF), Color(0xFFE7F6F5))
@@ -224,17 +242,17 @@ fun DbTypeSettingsScreen(context: Context) {
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 drawCircle(
-                    color = accentColor.copy(alpha = if (systemDark) 0.28f else 0.25f),
+                    color = accentColor.copy(alpha = if (uiDark) 0.28f else 0.25f),
                     radius = size.width * 0.65f,
                     center = Offset(size.width * 0.15f, size.height * 0.14f)
                 )
                 drawCircle(
-                    color = Color(0xFFA855F7).copy(alpha = if (systemDark) 0.22f else 0.18f),
+                    color = Color(0xFFA855F7).copy(alpha = if (uiDark) 0.22f else 0.18f),
                     radius = size.width * 0.58f,
                     center = Offset(size.width * 0.88f, size.height * 0.45f)
                 )
                 drawCircle(
-                    color = Color(0xFF06B6D4).copy(alpha = if (systemDark) 0.20f else 0.20f),
+                    color = Color(0xFF06B6D4).copy(alpha = if (uiDark) 0.20f else 0.20f),
                     radius = size.width * 0.52f,
                     center = Offset(size.width * 0.25f, size.height * 0.82f)
                 )
@@ -256,7 +274,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     LiquidButton(
                         onClick = { ModuleApplication().run {} },
                         backdrop = rootBackdrop,
-                        surfaceColor = if (systemDark) Color(0xFF1A2234).copy(0.65f) else Color.White.copy(0.68f),
+                        surfaceColor = if (uiDark) Color(0xFF1A2234).copy(0.65f) else Color.White.copy(0.68f),
                         isInteractive = false,
                         height = 46.dp,
                         horizontalPadding = 14.dp
@@ -281,9 +299,21 @@ fun DbTypeSettingsScreen(context: Context) {
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         LiquidButton(
-                            onClick = { editingDark = !editingDark },
+                            onClick = {
+                                val nextDark = !editingDark
+                                editingDark = nextDark
+                                if (nextDark != systemDark) {
+                                    val modeName = if (nextDark) "深色" else "浅色"
+                                    val sysName = if (systemDark) "深色" else "浅色"
+                                    Toast.makeText(
+                                        context,
+                                        "正在编辑${modeName}配置（当前手机为${sysName}模式，切换系统或豆包为${modeName}后键盘即生效）",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
                             backdrop = rootBackdrop,
-                            surfaceColor = if (systemDark) Color(0xFF1A2234).copy(0.65f) else Color.White.copy(0.68f),
+                            surfaceColor = if (uiDark) Color(0xFF1A2234).copy(0.65f) else Color.White.copy(0.68f),
                             height = 46.dp,
                             horizontalPadding = 14.dp
                         ) {
@@ -347,7 +377,7 @@ fun DbTypeSettingsScreen(context: Context) {
             when (selectedTab) {
                 0 -> {
                     item("appearance_bg") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("窗口与背景材质", textColor)
                             ColorPickerRow(
                                 title = "键盘背景颜色与透明度",
@@ -425,7 +455,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("system_material") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("系统原生视效（ColorOS / HyperOS）", textColor)
                             val materialTitle = when {
                                 isColorOs -> "ColorOS 键盘质感视效"
@@ -496,7 +526,7 @@ fun DbTypeSettingsScreen(context: Context) {
 
                 1 -> {
                     item("keys_color") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("按键配色与强调色", textColor)
                             ColorPickerRow(
                                 title = "普通按键底色",
@@ -548,7 +578,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("keys_geometry_font") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("按键形状、字体与符号", textColor)
                             ToggleSettingRow(
                                 title = "无按键边界（极简无框面板）",
@@ -593,15 +623,49 @@ fun DbTypeSettingsScreen(context: Context) {
                                 backdrop = rootBackdrop
                             ) { updateCurrentSnapshot { copy(removeKeyBorder = it) } }
                             DividerLine(textColor)
-                            ToggleSettingRow(
-                                title = "键盘统一使用 SF Pro Text 字体",
-                                subtitle = "英文与数字使用 Apple SF Pro，中文自动回退豆包旗黑体",
-                                checked = rawSnapshot.useSfProFont,
-                                accent = accentColor,
-                                textColor = textColor,
-                                subTextColor = subTextColor,
-                                backdrop = rootBackdrop
-                            ) { updateCurrentSnapshot { copy(useSfProFont = it) } }
+                            BasicText(
+                                "键盘与候选词字体",
+                                style = TextStyle(color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            )
+                            BasicText(
+                                "选择「跟随手机字体」可将 26/9 键与候选词同步为系统主题字体",
+                                style = TextStyle(color = subTextColor, fontSize = 11.5.sp),
+                                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    FONT_MODE_SF_PRO to "SF Pro",
+                                    FONT_MODE_SYSTEM to "跟随手机字体",
+                                    FONT_MODE_DOUBAO to "豆包默认"
+                                ).forEach { (mode, label) ->
+                                    val selected = rawSnapshot.fontMode == mode
+                                    LiquidButton(
+                                        onClick = {
+                                            updateCurrentSnapshot {
+                                                copy(fontMode = mode, useSfProFont = mode == FONT_MODE_SF_PRO)
+                                            }
+                                        },
+                                        backdrop = rootBackdrop,
+                                        tint = if (selected) accentColor else Color.Unspecified,
+                                        surfaceColor = if (selected) Color.Unspecified else textColor.copy(alpha = 0.08f),
+                                        height = 34.dp,
+                                        horizontalPadding = 8.dp,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        BasicText(
+                                            label,
+                                            style = TextStyle(
+                                                color = if (selected) Color.White else textColor,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                             DividerLine(textColor)
                             ToggleSettingRow(
                                 title = "功能键使用 SF Symbols 图标",
@@ -638,7 +702,7 @@ fun DbTypeSettingsScreen(context: Context) {
 
                 2 -> {
                     item("candidate_bar") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("候选栏与拼音条", textColor)
                             ColorPickerRow(
                                 title = "首选候选词强调色",
@@ -696,11 +760,24 @@ fun DbTypeSettingsScreen(context: Context) {
                             ) { v ->
                                 updateCurrentSnapshot { copy(candidatePinyinMarginDp = v.roundToInt()) }
                             }
+                            DividerLine(textColor)
+                            ToggleSettingRow(
+                                title = "点击拼音条修改单字拼音",
+                                subtitle = "26 键拼错一个字母时点对应位置即可原地修改并自动重算候选词",
+                                checked = profiles.featurePinyinEdit,
+                                accent = accentColor,
+                                textColor = textColor,
+                                subTextColor = subTextColor,
+                                backdrop = rootBackdrop
+                            ) { enabled ->
+                                profiles = profiles.copy(featurePinyinEdit = enabled)
+                                hasPendingChanges = true
+                            }
                         }
                     }
 
                     item("toolbar_and_logo") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("工具栏与自定义徽标", textColor)
                             SliderSettingRow(
                                 title = "工具栏图标背景透明度",
@@ -864,17 +941,17 @@ fun DbTypeSettingsScreen(context: Context) {
                                         style = TextStyle(color = subTextColor, fontSize = 12.sp),
                                         modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
                                     )
-                                    BasicTextField(
+                                    DbNativeTextField(
                                         value = pathValue,
                                         onValueChange = { path -> updateCurrentSnapshot { copy(customIconPath = path) } },
-                                        textStyle = TextStyle(color = textColor, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                                        cursorBrush = SolidColor(accentColor),
+                                        textColor = textColor,
+                                        hintColor = subTextColor,
+                                        accentColor = accentColor,
+                                        monospace = true,
+                                        fontSizeSp = 12f,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(68.dp)
-                                            .clip(createDbContinuousRoundedShape(12.dp))
-                                            .background(textColor.copy(alpha = 0.06f))
-                                            .padding(10.dp)
                                     )
                                 }
                             }
@@ -897,7 +974,7 @@ fun DbTypeSettingsScreen(context: Context) {
 
                 3 -> {
                     item("feat_inline_autofill") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("内嵌自动填充与快捷编辑", textColor)
                             ToggleSettingRow(
                                 title = "内嵌自动填充建议（Inline Autofill）",
@@ -928,7 +1005,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("feat_haptic") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("触感反馈增强（自定义马达震动）", textColor)
                             ToggleSettingRow(
                                 title = "启用自定义触感震动",
@@ -1033,7 +1110,7 @@ fun DbTypeSettingsScreen(context: Context) {
                             }
                         }
 
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("触感音效增强（自定义按键音）", textColor)
                             ToggleSettingRow(
                                 title = "启用独立按键音效",
@@ -1124,6 +1201,72 @@ fun DbTypeSettingsScreen(context: Context) {
                         }
                     }
 
+                    item("feat_german_umlaut") {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
+                            SectionTitle("德语输入辅助（变音字母）", textColor)
+                            ToggleSettingRow(
+                                title = "启用德语变音快速输入（ä ö ü ß €）",
+                                subtitle = "上滑或长按 A / O / U / S / E 快速输入变音字符，自动跟随 Shift 切换 Ä / Ö / Ü",
+                                checked = profiles.featureGermanUmlaut,
+                                accent = accentColor,
+                                textColor = textColor,
+                                subTextColor = subTextColor,
+                                backdrop = rootBackdrop
+                            ) { enabled ->
+                                profiles = profiles.copy(featureGermanUmlaut = enabled)
+                                hasPendingChanges = true
+                            }
+                            if (profiles.featureGermanUmlaut) {
+                                DividerLine(textColor)
+                                ToggleSettingRow(
+                                    title = "仅在英文键盘生效",
+                                    subtitle = "避免中文拼音输入时上滑/长按误触变音符",
+                                    checked = profiles.germanUmlautEnglishOnly,
+                                    accent = accentColor,
+                                    textColor = textColor,
+                                    subTextColor = subTextColor,
+                                    backdrop = rootBackdrop
+                                ) { enabled ->
+                                    profiles = profiles.copy(germanUmlautEnglishOnly = enabled)
+                                    hasPendingChanges = true
+                                }
+                                DividerLine(textColor)
+                                ToggleSettingRow(
+                                    title = "在键帽左上角显示变音丝印",
+                                    subtitle = "未绑定自定义上滑动作时自动绘制 ä / ö / ü / ß / € 提示",
+                                    checked = profiles.germanUmlautShowSilkscreen,
+                                    accent = accentColor,
+                                    textColor = textColor,
+                                    subTextColor = subTextColor,
+                                    backdrop = rootBackdrop
+                                ) { enabled ->
+                                    profiles = profiles.copy(germanUmlautShowSilkscreen = enabled)
+                                    hasPendingChanges = true
+                                }
+                            }
+                        }
+                    }
+
+                    if (MiuiBottomBarHooks.isMiuiImeSupported()) {
+                        item("feat_miui_bottom") {
+                            LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
+                                SectionTitle("小米 / 澎湃系统适配", textColor)
+                                ToggleSettingRow(
+                                    title = "解锁小米 / 澎湃全面屏底栏",
+                                    subtitle = "开启后可调用小米原生底栏；免 Root 集成版或未勾选系统框架/常用语作用域时建议保持关闭，可避免底部过高与空白剪贴板（重启输入法生效）",
+                                    checked = profiles.featureMiuiBottomBar,
+                                    accent = accentColor,
+                                    textColor = textColor,
+                                    subTextColor = subTextColor,
+                                    backdrop = rootBackdrop
+                                ) { enabled ->
+                                    profiles = profiles.copy(featureMiuiBottomBar = enabled)
+                                    hasPendingChanges = true
+                                }
+                            }
+                        }
+                    }
+
                     item("feat_gestures") {
                         var show9KeyEditor by remember { mutableStateOf(false) }
                         var editingKeySpec by remember { mutableStateOf<KeyCapSpec?>(null) }
@@ -1131,7 +1274,7 @@ fun DbTypeSettingsScreen(context: Context) {
                             DbKeySwipeConfig.decode(profiles.keySwipeBindingsJson)
                         }
 
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("单键上下滑自定义与丝印", textColor)
                             ToggleSettingRow(
                                 title = "启用单键上下滑快捷操作",
@@ -1288,7 +1431,7 @@ fun DbTypeSettingsScreen(context: Context) {
                                 spec = spec,
                                 initial = bindings[spec.keyId] ?: KeySwipeBinding(),
                                 accent = accentColor,
-                                isDark = systemDark,
+                                isDark = uiDark,
                                 onDismiss = { editingKeySpec = null },
                                 onConfirm = { updated ->
                                     val nextMap = LinkedHashMap(bindings)
@@ -1313,7 +1456,7 @@ fun DbTypeSettingsScreen(context: Context) {
                             DbAiPresetStore.decode(profiles.aiPresetsJson)
                         }
 
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("AI 灵感与语音自动润色", textColor)
                             BasicText(
                                 "兼容任意 OpenAI /v1/chat/completions 接口（默认 B 站免费兼容端，可自由替换为 DeepSeek / 硅基流动 / 自建模型）",
@@ -1322,48 +1465,51 @@ fun DbTypeSettingsScreen(context: Context) {
                             )
 
                             BasicText("API 接口地址", style = TextStyle(color = subTextColor, fontSize = 11.5.sp))
-                            BasicTextField(
+                            DbNativeTextField(
                                 value = profiles.aiApiUrl,
                                 onValueChange = { profiles = profiles.copy(aiApiUrl = it); hasPendingChanges = true },
+                                textColor = textColor,
+                                hintColor = subTextColor,
+                                accentColor = accentColor,
                                 singleLine = true,
-                                textStyle = TextStyle(color = textColor, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                                cursorBrush = SolidColor(accentColor),
+                                monospace = true,
+                                fontSizeSp = 12f,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 4.dp, bottom = 8.dp)
-                                    .clip(createDbContinuousRoundedShape(10.dp))
-                                    .background(textColor.copy(alpha = 0.06f))
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    .height(40.dp)
                             )
 
                             BasicText("API Key（免 Key 接口可留空）", style = TextStyle(color = subTextColor, fontSize = 11.5.sp))
-                            BasicTextField(
+                            DbNativeTextField(
                                 value = profiles.aiApiKey,
                                 onValueChange = { profiles = profiles.copy(aiApiKey = it); hasPendingChanges = true },
+                                textColor = textColor,
+                                hintColor = subTextColor,
+                                accentColor = accentColor,
                                 singleLine = true,
-                                textStyle = TextStyle(color = textColor, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                                cursorBrush = SolidColor(accentColor),
+                                monospace = true,
+                                fontSizeSp = 12f,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 4.dp, bottom = 8.dp)
-                                    .clip(createDbContinuousRoundedShape(10.dp))
-                                    .background(textColor.copy(alpha = 0.06f))
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    .height(40.dp)
                             )
 
                             BasicText("模型名称（Model）", style = TextStyle(color = subTextColor, fontSize = 11.5.sp))
-                            BasicTextField(
+                            DbNativeTextField(
                                 value = profiles.aiModel,
                                 onValueChange = { profiles = profiles.copy(aiModel = it); hasPendingChanges = true },
+                                textColor = textColor,
+                                hintColor = subTextColor,
+                                accentColor = accentColor,
                                 singleLine = true,
-                                textStyle = TextStyle(color = textColor, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                                cursorBrush = SolidColor(accentColor),
+                                monospace = true,
+                                fontSizeSp = 12f,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 4.dp, bottom = 8.dp)
-                                    .clip(createDbContinuousRoundedShape(10.dp))
-                                    .background(textColor.copy(alpha = 0.06f))
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    .height(40.dp)
                             )
 
                             BasicText("思考深度（reasoning_effort，可选）", style = TextStyle(color = subTextColor, fontSize = 11.5.sp))
@@ -1524,7 +1670,7 @@ fun DbTypeSettingsScreen(context: Context) {
                             DividerLine(textColor)
                             ToggleSettingRow(
                                 title = "启用语音识别自动 AI 润色",
-                                subtitle = "接管豆包语音整理结果并替换为 AI 润色文本（基于 1.5.10 独立调用栈隔离）",
+                                subtitle = "接管豆包语音整理结果并替换为 AI 润色文本（兼容 1.5.10 / 1.5.11 独立调用栈隔离）",
                                 checked = profiles.aiVoicePolishEnabled,
                                 accent = accentColor,
                                 textColor = textColor,
@@ -1552,17 +1698,16 @@ fun DbTypeSettingsScreen(context: Context) {
                                     style = TextStyle(color = subTextColor, fontSize = 11.5.sp),
                                     modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
                                 )
-                                BasicTextField(
+                                DbNativeTextField(
                                     value = profiles.aiVoicePrompt,
                                     onValueChange = { profiles = profiles.copy(aiVoicePrompt = it); hasPendingChanges = true },
-                                    textStyle = TextStyle(color = textColor, fontSize = 12.sp),
-                                    cursorBrush = SolidColor(accentColor),
+                                    textColor = textColor,
+                                    hintColor = subTextColor,
+                                    accentColor = accentColor,
+                                    fontSizeSp = 12f,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(74.dp)
-                                        .clip(createDbContinuousRoundedShape(10.dp))
-                                        .background(textColor.copy(alpha = 0.06f))
-                                        .padding(10.dp)
+                                        .height(82.dp)
                                 )
                             }
                             DividerLine(textColor)
@@ -1586,7 +1731,7 @@ fun DbTypeSettingsScreen(context: Context) {
                                 initial = AiPreset("", "请将以下内容…只输出最终结果，不要任何解释说明：", true),
                                 canDelete = false,
                                 accent = accentColor,
-                                isDark = systemDark,
+                                isDark = uiDark,
                                 onDismiss = { addingNewPreset = false },
                                 onDelete = {},
                                 onConfirm = { created ->
@@ -1605,7 +1750,7 @@ fun DbTypeSettingsScreen(context: Context) {
                                     initial = current,
                                     canDelete = presets.size > 1,
                                     accent = accentColor,
-                                    isDark = systemDark,
+                                    isDark = uiDark,
                                     onDismiss = { editingPresetIndex = null },
                                     onDelete = {
                                         val next = presets.filterIndexed { i, _ -> i != idx }
@@ -1657,7 +1802,7 @@ fun DbTypeSettingsScreen(context: Context) {
                             }
                         }
 
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("剪贴板增强、常用语与全量备份", textColor)
                             ToggleSettingRow(
                                 title = "无限剪贴板本地历史增强",
@@ -1692,20 +1837,19 @@ fun DbTypeSettingsScreen(context: Context) {
                                 style = TextStyle(color = subTextColor, fontSize = 12.sp),
                                 modifier = Modifier.padding(bottom = 6.dp)
                             )
-                            BasicTextField(
+                            DbNativeTextField(
                                 value = profiles.customPhrases,
                                 onValueChange = { text ->
                                     profiles = profiles.copy(customPhrases = text)
                                     hasPendingChanges = true
                                 },
-                                textStyle = TextStyle(color = textColor, fontSize = 12.sp),
-                                cursorBrush = SolidColor(accentColor),
+                                textColor = textColor,
+                                hintColor = subTextColor,
+                                accentColor = accentColor,
+                                fontSizeSp = 12f,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(86.dp)
-                                    .clip(createDbContinuousRoundedShape(12.dp))
-                                    .background(textColor.copy(alpha = 0.06f))
-                                    .padding(10.dp)
+                                    .height(88.dp)
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1747,8 +1891,11 @@ fun DbTypeSettingsScreen(context: Context) {
                                         ?: return@runCatching "无法读取词库文件"
                                     val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "词库"
                                     val parsed = DbDictParser.parseBytes(displayName, bytes)
+                                    if (parsed.format == DbDictParser.FORMAT_UNSUPPORTED_BINARY) {
+                                        return@runCatching "不支持二进制词库文件，请选择 .txt / .csv / .dict.yaml / .scel 或含文本词表的 .zip 压缩包"
+                                    }
                                     if (parsed.words.isEmpty()) {
-                                        return@runCatching "未解析到有效词条（请确认格式为 TXT / .scel / Rime .dict.yaml）"
+                                        return@runCatching "未解析到有效词条（请确认格式为 TXT / .scel / Rime / ZIP）"
                                     }
                                     val newPack = DictPack(
                                         id = "pack_${System.currentTimeMillis()}",
@@ -1782,10 +1929,10 @@ fun DbTypeSettingsScreen(context: Context) {
                             }
                         }
 
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("用户词库管理与导入", textColor)
                             BasicText(
-                                text = "已导入 ${dictPacks.size} 个词包 · 去重总词条 ${totalUniqueWords.size} 条\n支持纯文本 (.txt/.csv)、搜狗细胞词库 (.scel) 与 Rime 词表 (.dict.yaml)",
+                                text = "已导入 ${dictPacks.size} 个词包 · 去重总词条 ${totalUniqueWords.size} 条\n支持纯文本 (.txt/.csv)、搜狗细胞词库 (.scel)、Rime 词表 (.dict.yaml) 与 .zip 自动解包",
                                 style = TextStyle(color = subTextColor, fontSize = 12.sp, lineHeight = 17.sp)
                             )
                             Spacer(Modifier.height(10.dp))
@@ -1797,7 +1944,7 @@ fun DbTypeSettingsScreen(context: Context) {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 BasicText(
-                                    "选择文件导入词库 (TXT / .scel / Rime)",
+                                    "选择文件导入词库 (TXT / .scel / Rime / ZIP)",
                                     style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 )
                             }
@@ -1808,17 +1955,16 @@ fun DbTypeSettingsScreen(context: Context) {
                                 style = TextStyle(color = subTextColor, fontSize = 12.sp),
                                 modifier = Modifier.padding(bottom = 6.dp)
                             )
-                            BasicTextField(
+                            DbNativeTextField(
                                 value = manualWordsText,
                                 onValueChange = { manualWordsText = it },
-                                textStyle = TextStyle(color = textColor, fontSize = 12.sp),
-                                cursorBrush = SolidColor(accentColor),
+                                textColor = textColor,
+                                hintColor = subTextColor,
+                                accentColor = accentColor,
+                                fontSizeSp = 12f,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(74.dp)
-                                    .clip(createDbContinuousRoundedShape(12.dp))
-                                    .background(textColor.copy(alpha = 0.06f))
-                                    .padding(10.dp)
+                                    .height(78.dp)
                             )
                             Spacer(Modifier.height(8.dp))
                             LiquidButton(
@@ -1911,20 +2057,22 @@ fun DbTypeSettingsScreen(context: Context) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 LiquidButton(
                                     onClick = {
+                                        val isEmbedded = ModuleRuntime.isEmbeddedMode ||
+                                            context.packageName == "com.bytedance.android.doubaoime"
                                         if (totalUniqueWords.isEmpty()) {
                                             Toast.makeText(context, "请先导入或添加词条", Toast.LENGTH_SHORT).show()
-                                        } else if (ModuleRuntime.isEmbeddedMode) {
+                                        } else if (isEmbedded) {
                                             DbDictHooks.importWordsDirect(context, totalUniqueWords)
                                             Toast.makeText(context, "正在写入 ${totalUniqueWords.size} 条到豆包原生词库...", Toast.LENGTH_SHORT).show()
                                         } else {
-                                            val ok = DbDictBridge.sendImportWords(
-                                                ModuleApplication.xposedService?.getRemotePreferences(DbDictBridge.PREF_GROUP),
+                                            val result = DbDictBridge.sendImportWords(
+                                                { name -> ModuleApplication.xposedService?.getRemotePreferences(name) },
                                                 totalUniqueWords
                                             )
                                             Toast.makeText(
                                                 context,
-                                                if (ok) "已派发写入 ${totalUniqueWords.size} 条到豆包原生词库（拉起键盘即刻同步）"
-                                                else "Xposed 远端配置暂未连接，请确认模块已激活",
+                                                if (result.ok) "已分片派发写入 ${result.count} 条到豆包原生词库（拉起键盘即刻同步）"
+                                                else result.errorReason,
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -1938,9 +2086,11 @@ fun DbTypeSettingsScreen(context: Context) {
                                 }
                                 LiquidButton(
                                     onClick = {
+                                        val isEmbedded = ModuleRuntime.isEmbeddedMode ||
+                                            context.packageName == "com.bytedance.android.doubaoime"
                                         if (profiles.customPhrases.isBlank()) {
                                             Toast.makeText(context, "上方自定义常用语为空", Toast.LENGTH_SHORT).show()
-                                        } else if (ModuleRuntime.isEmbeddedMode) {
+                                        } else if (isEmbedded) {
                                             DbDictHooks.syncPhrasesDirect(context, profiles.customPhrases)
                                             Toast.makeText(context, "正在同步常用语到豆包原生词库...", Toast.LENGTH_SHORT).show()
                                         } else {
@@ -1973,7 +2123,7 @@ fun DbTypeSettingsScreen(context: Context) {
                                     if (confirmClearArmAt == 0L || (now - confirmClearArmAt) > 5000L) {
                                         confirmClearArmAt = now
                                         Toast.makeText(context, "5 秒内再次点击将清空豆包原生用户词库", Toast.LENGTH_SHORT).show()
-                                    } else if (ModuleRuntime.isEmbeddedMode) {
+                                    } else if (ModuleRuntime.isEmbeddedMode || context.packageName == "com.bytedance.android.doubaoime") {
                                         confirmClearArmAt = 0L
                                         DbDictHooks.clearUserDictDirect(context)
                                         Toast.makeText(context, "正在清空豆包原生用户词库...", Toast.LENGTH_SHORT).show()
@@ -2006,7 +2156,7 @@ fun DbTypeSettingsScreen(context: Context) {
 
                 4 -> {
                     item("about_brand") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             BasicText(
                                 text = "DbType",
                                 style = TextStyle(color = textColor, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -2027,7 +2177,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("about_status") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("运行环境与状态", textColor)
                             val moduleVersion = remember(context) {
                                 if (ModuleRuntime.isEmbeddedMode) {
@@ -2070,7 +2220,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("about_power_save") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("功耗与占用优化", textColor)
                             BasicText(
                                 text = "按需开启可减少实时 GPU 模糊采样、后台绘制唤醒与内存缓存占用（需点击右上角保存生效）",
@@ -2158,7 +2308,7 @@ fun DbTypeSettingsScreen(context: Context) {
                     }
 
                     item("about_actions") {
-                        LiquidGlassCard(backdrop = rootBackdrop, isDark = systemDark) {
+                        LiquidGlassCard(backdrop = rootBackdrop, isDark = uiDark) {
                             SectionTitle("通用控制与重置", textColor)
                             if (!ModuleRuntime.isEmbeddedMode) {
                                 ToggleSettingRow(
@@ -2252,7 +2402,7 @@ fun DbTypeSettingsScreen(context: Context) {
             initialColor = initialColor,
             isFollowingOpposite = isFollowing,
             oppositeLabel = if (editingDark) "浅色" else "深色",
-            isDark = systemDark,
+            isDark = uiDark,
             onDismiss = { activeColorTarget = null },
             onConfirm = { pickedColor, follow ->
                 updateCurrentSnapshot {
@@ -2509,31 +2659,32 @@ private fun KeySwipeEditDialog(
                 }
 
                 BasicText("或输入自定义上屏文本（填了会自动切换为文本上屏）", style = TextStyle(color = subColor, fontSize = 11.5.sp))
-                BasicTextField(
+                DbNativeTextField(
                     value = curCustomText,
                     onValueChange = { setCustomText(it) },
+                    textColor = textColor,
+                    hintColor = subColor,
+                    accentColor = accent,
                     singleLine = true,
-                    textStyle = TextStyle(color = textColor, fontSize = 12.5.sp),
-                    cursorBrush = SolidColor(accent),
+                    fontSizeSp = 12.5f,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(createDbContinuousRoundedShape(10.dp))
-                        .background(textColor.copy(alpha = 0.07f))
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .height(40.dp)
                 )
 
                 BasicText("自定义丝印短文字（最多 4 字，留空自动推断）", style = TextStyle(color = subColor, fontSize = 11.5.sp))
-                BasicTextField(
+                DbNativeTextField(
                     value = curLabel,
                     onValueChange = { setLabel(it) },
+                    textColor = textColor,
+                    hintColor = subColor,
+                    accentColor = accent,
                     singleLine = true,
-                    textStyle = TextStyle(color = textColor, fontSize = 12.5.sp),
-                    cursorBrush = SolidColor(accent),
+                    fontSizeSp = 12.5f,
+                    maxLength = 4,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(createDbContinuousRoundedShape(10.dp))
-                        .background(textColor.copy(alpha = 0.07f))
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .height(40.dp)
                 )
             }
 
@@ -2597,32 +2748,33 @@ private fun AiPresetEditDialog(
             BasicText(title, style = TextStyle(color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold))
             Spacer(Modifier.height(10.dp))
             BasicText("胶囊名称（最多 ${DbAiPresetStore.MAX_NAME_LEN} 字）", style = TextStyle(color = subColor, fontSize = 11.5.sp))
-            BasicTextField(
+            DbNativeTextField(
                 value = name,
                 onValueChange = { name = it.take(DbAiPresetStore.MAX_NAME_LEN) },
+                textColor = textColor,
+                hintColor = subColor,
+                accentColor = accent,
                 singleLine = true,
-                textStyle = TextStyle(color = textColor, fontSize = 13.sp),
-                cursorBrush = SolidColor(accent),
+                fontSizeSp = 13f,
+                maxLength = DbAiPresetStore.MAX_NAME_LEN,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp, bottom = 10.dp)
-                    .clip(createDbContinuousRoundedShape(10.dp))
-                    .background(textColor.copy(alpha = 0.07f))
-                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                    .height(40.dp)
             )
             BasicText("提示词（Prompt）", style = TextStyle(color = subColor, fontSize = 11.5.sp))
-            BasicTextField(
+            DbNativeTextField(
                 value = prompt,
                 onValueChange = { prompt = it.take(DbAiPresetStore.MAX_PROMPT_LEN) },
-                textStyle = TextStyle(color = textColor, fontSize = 12.sp),
-                cursorBrush = SolidColor(accent),
+                textColor = textColor,
+                hintColor = subColor,
+                accentColor = accent,
+                fontSizeSp = 12f,
+                maxLength = DbAiPresetStore.MAX_PROMPT_LEN,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
                     .padding(top = 4.dp, bottom = 12.dp)
-                    .clip(createDbContinuousRoundedShape(10.dp))
-                    .background(textColor.copy(alpha = 0.07f))
-                    .padding(10.dp)
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (canDelete) {
@@ -2915,4 +3067,100 @@ private fun LogoLivePreviewBadge(
             }
         }
     }
+}
+
+/**
+ * 原生 EditText 封装组件：
+ * 彻底替代集成版中容易触发 Compose 资源缺失闪退（Resources$NotFoundException）的 BasicTextField，
+ * 同时提供更顺滑的原生光标拖动、长按复制粘贴菜单以及多行内滚动触摸协商。
+ */
+@Composable
+private fun DbNativeTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    textColor: Color,
+    hintColor: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    hint: String = "",
+    singleLine: Boolean = false,
+    monospace: Boolean = false,
+    fontSizeSp: Float = 12.5f,
+    maxLength: Int? = null
+) {
+    val uiDark = com.zhengnan.dbtype.ui.liquid.LocalDbUiDark.current ?: isSystemInDarkTheme()
+    val latestOnValueChange = androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    val bgColorInt = textColor.copy(alpha = 0.065f).toArgb()
+    val strokeColorInt = accentColor.copy(alpha = 0.35f).toArgb()
+    val fgColorInt = textColor.toArgb()
+    val hintColorInt = hintColor.toArgb()
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            val dm = ctx.resources.displayMetrics
+            fun dp(v: Float): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm).toInt().coerceAtLeast(1)
+            val themedCtx = android.view.ContextThemeWrapper(
+                ctx,
+                if (uiDark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar
+            )
+            EditText(themedCtx).apply {
+                setPadding(dp(10f), dp(if (singleLine) 0f else 8f), dp(10f), dp(if (singleLine) 0f else 8f))
+                gravity = if (singleLine) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.TOP or Gravity.START
+                isSingleLine = singleLine
+                if (!singleLine) {
+                    isVerticalScrollBarEnabled = true
+                    setOnTouchListener { v, ev ->
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
+                    }
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
+                if (monospace) typeface = android.graphics.Typeface.MONOSPACE
+                setHint(hint)
+                setTextColor(fgColorInt)
+                setHintTextColor(hintColorInt)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10f).toFloat()
+                    setColor(bgColorInt)
+                    setStroke(dp(0.75f), strokeColorInt)
+                }
+                if (maxLength != null && maxLength > 0) {
+                    filters = arrayOf(InputFilter.LengthFilter(maxLength))
+                }
+                setText(value)
+                setSelection(text?.length ?: 0)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) {
+                        if (tag == "syncing") return
+                        val next = s?.toString().orEmpty()
+                        latestOnValueChange.value(next)
+                    }
+                })
+            }
+        },
+        update = { et ->
+            val dm = et.resources.displayMetrics
+            fun dp(v: Float): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm).toInt().coerceAtLeast(1)
+            et.setTextColor(fgColorInt)
+            et.setHintTextColor(hintColorInt)
+            (et.background as? GradientDrawable)?.apply {
+                setColor(bgColorInt)
+                setStroke(dp(0.75f), strokeColorInt)
+            }
+            if (et.text?.toString() != value) {
+                et.tag = "syncing"
+                val prevSel = et.selectionStart.coerceIn(0, value.length)
+                et.setText(value)
+                et.setSelection(if (et.hasFocus()) prevSel else value.length)
+                et.tag = null
+            }
+        }
+    )
 }

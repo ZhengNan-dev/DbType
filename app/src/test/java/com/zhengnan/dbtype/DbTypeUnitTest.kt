@@ -9,7 +9,9 @@ import com.zhengnan.dbtype.dict.DictPack
 import com.zhengnan.dbtype.graphics.DbLogoDrawable
 import com.zhengnan.dbtype.graphics.SvgPathImporter
 import com.zhengnan.dbtype.graphics.SvgPathNormalizer
+import com.zhengnan.dbtype.hook.DbGermanUmlaut
 import com.zhengnan.dbtype.hook.DbKeyboardDrawClassifier
+import com.zhengnan.dbtype.hook.DbPinyinEditHooks
 import com.zhengnan.dbtype.hook.DbSoundHooks
 import com.zhengnan.dbtype.hook.DoubaoFillRole
 import com.zhengnan.dbtype.hook.DoubaoKeyGlyph
@@ -19,6 +21,9 @@ import com.zhengnan.dbtype.settings.DbKeySwipeConfig
 import com.zhengnan.dbtype.settings.DbTypeSettings
 import com.zhengnan.dbtype.settings.DbTypeSettings.toPreferenceValues
 import com.zhengnan.dbtype.settings.DbTypeSettings.toProfiles
+import com.zhengnan.dbtype.settings.FONT_MODE_DOUBAO
+import com.zhengnan.dbtype.settings.FONT_MODE_SF_PRO
+import com.zhengnan.dbtype.settings.FONT_MODE_SYSTEM
 import com.zhengnan.dbtype.settings.FUNC_KEY_COLOR_ID
 import com.zhengnan.dbtype.settings.KEY_COLOR_ID
 import com.zhengnan.dbtype.settings.KeySwipeBinding
@@ -572,5 +577,137 @@ class DbTypeUnitTest {
         assertEquals(1, decoded.size)
         assertEquals("我的词库", decoded[0].name)
         assertEquals(listOf("第一行", "第二\"行\""), decoded[0].words)
+    }
+
+    @Test
+    fun v140LetterMNotWhiteAndBottomRightActionGuard() {
+        // 开启上滑符号后字母 M 下移踩进 0.72/0.70 区域时，仍不得被判定为右下角动作键文字
+        assertFalse(
+            DbKeyboardDrawClassifier.isBottomRightActionText(
+                text = "M",
+                left = 790,
+                centerX = 835,
+                centerY = 620,
+                actionRect = null,
+                viewWidth = 1080,
+                viewHeight = 850
+            )
+        )
+        assertFalse(
+            DbKeyboardDrawClassifier.isBottomRightActionText(
+                text = "m",
+                left = 790,
+                centerX = 835,
+                centerY = 620,
+                actionRect = null,
+                viewWidth = 1080,
+                viewHeight = 850
+            )
+        )
+        // 右下角「搜索」「发送」应正确命中
+        assertTrue(
+            DbKeyboardDrawClassifier.isBottomRightActionText(
+                text = "搜索",
+                left = 860,
+                centerX = 940,
+                centerY = 750,
+                actionRect = null,
+                viewWidth = 1080,
+                viewHeight = 850
+            )
+        )
+    }
+
+    @Test
+    fun v140DictParserZipGbkAndBinaryRejection() {
+        // 1. 构造含 .dict.yaml 与 .txt 的 .zip 包
+        val zipOut = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("rime/sub.dict.yaml"))
+            zos.write("---\nname: sub\n...\n征南输入\tzheng nan\t10\n".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("extra.txt"))
+            zos.write("德语变音\n液态玻璃\n".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("ignored.bin"))
+            zos.write(byteArrayOf(0x00, 0x01, 0x02, 0x03))
+            zos.closeEntry()
+        }
+        val parsedZip = DbDictParser.parseBytes("rime-wanxiang-base.zip", zipOut.toByteArray())
+        assertEquals("ZIP", parsedZip.format)
+        assertEquals(listOf("征南输入", "德语变音", "液态玻璃"), parsedZip.words)
+
+        // 2. 二进制文件必须被拒绝而非解析出乱码
+        val junk = ByteArray(128) { i -> if (i % 5 == 0) 0 else (i and 0x7F).toByte() }
+        val parsedBin = DbDictParser.parseBytes("unknown.txt", junk)
+        assertEquals(DbDictParser.FORMAT_UNSUPPORTED_BINARY, parsedBin.format)
+        assertTrue(parsedBin.words.isEmpty())
+
+        // 3. GB18030 纯文本自动回退解码
+        val gbkBytes = "豆包词库\n系统字体\n".toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        val parsedGbk = DbDictParser.parseBytes("legacy_gbk.txt", gbkBytes)
+        assertEquals("TXT", parsedGbk.format)
+        assertEquals(listOf("豆包词库", "系统字体"), parsedGbk.words)
+    }
+
+    @Test
+    fun v140GermanUmlautAndPinyinOffsetAndNewSettings() {
+        assertEquals("ä", DbGermanUmlaut.resolveChar("A", uppercase = false))
+        assertEquals("Ä", DbGermanUmlaut.resolveChar("A", uppercase = true))
+        assertEquals("ö", DbGermanUmlaut.resolveChar("O", uppercase = false))
+        assertEquals("Ö", DbGermanUmlaut.resolveChar("O", uppercase = true))
+        assertEquals("ü", DbGermanUmlaut.resolveChar("U", uppercase = false))
+        assertEquals("Ü", DbGermanUmlaut.resolveChar("U", uppercase = true))
+        assertEquals("ß", DbGermanUmlaut.resolveChar("S", uppercase = false))
+        assertEquals("€", DbGermanUmlaut.resolveChar("E", uppercase = false))
+        assertNull(DbGermanUmlaut.resolveChar("Q", uppercase = false))
+
+        assertEquals(2, DbPinyinEditHooks.mapRawOffsetToPure("wo'zin'qing", 3))
+        assertEquals(5, DbPinyinEditHooks.mapRawOffsetToPure("wo'zin'qing", 6))
+
+        val base = DbTypeSettings.defaultProfiles()
+        assertFalse(base.featureMiuiBottomBar)
+        assertTrue(base.featurePinyinEdit)
+        assertFalse(base.featureGermanUmlaut)
+
+        val updated = base.copy(
+            light = base.light.copy(fontMode = FONT_MODE_SYSTEM),
+            dark = base.dark.copy(fontMode = FONT_MODE_DOUBAO),
+            featureMiuiBottomBar = true,
+            featurePinyinEdit = false,
+            featureGermanUmlaut = true,
+            germanUmlautEnglishOnly = true,
+            germanUmlautShowSilkscreen = false
+        )
+        val restored = updated.toPreferenceValues().toProfiles()
+        assertEquals(FONT_MODE_SYSTEM, restored.light.fontMode)
+        assertFalse(restored.light.useSfProFont)
+        assertEquals(FONT_MODE_DOUBAO, restored.dark.fontMode)
+        assertTrue(restored.featureMiuiBottomBar)
+        assertFalse(restored.featurePinyinEdit)
+        assertTrue(restored.featureGermanUmlaut)
+        assertTrue(restored.germanUmlautEnglishOnly)
+        assertFalse(restored.germanUmlautShowSilkscreen)
+
+        // 旧版仅有 use_sf_pro_font 的偏好也必须兼容
+        val legacyMap = base.toPreferenceValues().toMutableMap()
+        legacyMap.remove("light_font_mode")
+        legacyMap["light_use_sf_pro_font"] = false
+        legacyMap.remove("dark_font_mode")
+        legacyMap["dark_use_sf_pro_font"] = true
+        val fromLegacy = legacyMap.toProfiles()
+        assertEquals(FONT_MODE_DOUBAO, fromLegacy.light.fontMode)
+        assertEquals(FONT_MODE_SF_PRO, fromLegacy.dark.fontMode)
+    }
+
+    @Test
+    fun pinyinCursorScrubFindsNearestCharBoundary() {
+        val positions = floatArrayOf(0f, 10f, 20f, 30f, 40f)
+        assertEquals(0, DbPinyinEditHooks.findNearestCursorIndex(-5f, positions))
+        assertEquals(0, DbPinyinEditHooks.findNearestCursorIndex(4.9f, positions))
+        assertEquals(1, DbPinyinEditHooks.findNearestCursorIndex(5.1f, positions))
+        assertEquals(2, DbPinyinEditHooks.findNearestCursorIndex(22f, positions))
+        assertEquals(4, DbPinyinEditHooks.findNearestCursorIndex(99f, positions))
+        assertEquals(0, DbPinyinEditHooks.findNearestCursorIndex(10f, floatArrayOf()))
     }
 }

@@ -15,6 +15,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
@@ -98,9 +99,23 @@ internal object DbTextEditPanel {
         (state.panelRoot.parent as? ViewGroup)?.removeView(state.panelRoot)
     }
 
+    /** 动态计算底部导航栏避让高度（兼容安卓三大金刚键与全面屏手势条，悬浮模式为 0）。 */
+    fun resolveBottomNavigationInsetPx(service: InputMethodService, decor: View): Int {
+        if (DbThemeMode.isFloatingMode()) return 0
+        val dm = service.resources.displayMetrics
+        val maxReasonable = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 76f, dm).toInt()
+        val naviId = service.resources.getIdentifier("keyboard_navi_padding_bottom", "id", DOUBAO_PACKAGE)
+        val naviViewHeight = if (naviId != 0) {
+            decor.findViewById<View>(naviId)?.takeIf { it.isShown && it.height > 0 }?.height ?: 0
+        } else 0
+        val insetBottom = decor.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+        return maxOf(naviViewHeight, insetBottom).coerceIn(0, maxReasonable)
+    }
+
     private fun open(service: InputMethodService) {
-        // 与 AI 灵感面板保持全局互斥
+        // 与 AI 灵感面板、剪贴板/常用语面板保持全局互斥
         DbAiInspirationPanel.closeAll()
+        DbClipboardPanel.closeAll()
         close(service)
 
         val decor = service.window?.window?.decorView ?: return
@@ -120,6 +135,7 @@ internal object DbTextEditPanel {
         fun dp(v: Float): Int =
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm).toInt().coerceAtLeast(1)
 
+        val bottomInsetPx = resolveBottomNavigationInsetPx(service, decor)
         val targetHeight = (keyboardWhole?.height?.takeIf { it >= dp(200f) } ?: dp(276f))
         val targetWidth = (keyboardWhole?.width?.takeIf { it > 0 } ?: ViewGroup.LayoutParams.MATCH_PARENT)
 
@@ -128,7 +144,7 @@ internal object DbTextEditPanel {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = false
-            setPadding(dp(8f), dp(6f), dp(8f), dp(8f))
+            setPadding(dp(8f), dp(6f), dp(8f), dp(8f) + bottomInsetPx)
         }
 
         // 顶栏：返回按钮 + 标题 + 撤销/重做/空格/换行

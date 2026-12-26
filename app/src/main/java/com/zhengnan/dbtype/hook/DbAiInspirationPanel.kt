@@ -306,8 +306,10 @@ internal object DbAiInspirationPanel {
             Toast.makeText(service, "请在 DbType「功能」页开启 AI 灵感面板", Toast.LENGTH_SHORT).show()
             return
         }
-        // 与全键盘文字编辑面板互斥
+        // 与全键盘文字编辑面板、底部剪贴板/常用语面板、拼音编辑条互斥
         DbTextEditPanel.closeAll()
+        DbClipboardPanel.closeAll()
+        DbPinyinEditHooks.closeAll()
         close(service)
 
         val host = findKeyboardWholeHost(service) ?: run {

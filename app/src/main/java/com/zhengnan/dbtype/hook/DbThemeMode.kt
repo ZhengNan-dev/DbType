@@ -34,11 +34,14 @@ internal object DbThemeMode {
                 Modifier.isStatic(field.modifiers) && field.type.name.startsWith(APP_GLOBALS_CLASS)
             }?.apply { isAccessible = true } ?: return
             val instance = companionField.get(null) ?: return
-            val method = companionField.type.declaredMethods.firstOrNull { m ->
-                !Modifier.isStatic(m.modifiers) &&
-                    m.parameterCount == 0 &&
-                    m.returnType == Boolean::class.javaPrimitiveType &&
-                    m.name == "z"
+            val darkMethodCandidates = listOf("z", "y")
+            val method = darkMethodCandidates.firstNotNullOfOrNull { candidate ->
+                companionField.type.declaredMethods.firstOrNull { m ->
+                    !Modifier.isStatic(m.modifiers) &&
+                        m.parameterCount == 0 &&
+                        m.returnType == Boolean::class.javaPrimitiveType &&
+                        m.name == candidate
+                }
             }?.apply { isAccessible = true } ?: return
             appGlobalsInstance = instance
             darkModeMethod = method

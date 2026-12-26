@@ -20,6 +20,9 @@ import com.zhengnan.dbtype.graphics.createDbContinuousRoundedPath
 import com.zhengnan.dbtype.settings.BRAND_COLOR_ID
 import com.zhengnan.dbtype.settings.DbKeySwipeConfig
 import com.zhengnan.dbtype.settings.DbTypeSettings
+import com.zhengnan.dbtype.settings.FONT_MODE_DOUBAO
+import com.zhengnan.dbtype.settings.FONT_MODE_SF_PRO
+import com.zhengnan.dbtype.settings.FONT_MODE_SYSTEM
 import com.zhengnan.dbtype.settings.FUNC_KEY_COLOR_ID
 import com.zhengnan.dbtype.settings.KEY_COLOR_ID
 import com.zhengnan.dbtype.xposed.Log
@@ -115,6 +118,44 @@ internal object DbKeyboardDrawClassifier {
         val b = color and 0xFF
         return isDoubaoBrandBlue(r, g, b, a)
     }
+
+    fun isBottomRightActionText(
+        text: String,
+        left: Int,
+        centerX: Int,
+        centerY: Int,
+        actionRect: Rect?,
+        viewWidth: Int,
+        viewHeight: Int
+    ): Boolean {
+        if (viewWidth <= 0 || viewHeight <= 0) return false
+        val trimmed = text.trim()
+        // 单字母键（如开启上滑符号后下移的 M 键）永不判为右下角品牌动作键文字
+        if (trimmed.length == 1 && (trimmed[0] in 'A'..'Z' || trimmed[0] in 'a'..'z')) {
+            return false
+        }
+        if (actionRect != null && actionRect.contains(centerX, centerY)) {
+            return true
+        }
+        // 收紧兜底阈值至第 4 行右下角动作键区域，避免第 3 行键帽误伤
+        return left >= viewWidth * 0.76f && centerY >= viewHeight * 0.78f
+    }
+
+    fun isBottomRightActionText(
+        text: String,
+        rect: Rect,
+        actionRect: Rect?,
+        viewWidth: Int,
+        viewHeight: Int
+    ): Boolean = isBottomRightActionText(
+        text = text,
+        left = rect.left,
+        centerX = rect.centerX(),
+        centerY = rect.centerY(),
+        actionRect = actionRect,
+        viewWidth = viewWidth,
+        viewHeight = viewHeight
+    )
 
     fun isBottomRightActionRect(
         left: Int,
@@ -253,6 +294,9 @@ internal object DbKeyboardDrawHooks {
         val frameFillRects = ArrayList<Rect>(48)
         val keyRects = ConcurrentHashMap<String, Rect>()
         var sawBoundableKeyThisFrame = false
+        var shiftActiveThisFrame = false
+        var sawLowercaseLetterThisFrame = false
+        var lastShiftActive = false
         var lastViewWidth = 0
         var lastViewHeight = 0
     }
@@ -295,6 +339,8 @@ internal object DbKeyboardDrawHooks {
             }
             state.frameFillRects.clear()
             state.sawBoundableKeyThisFrame = false
+            state.shiftActiveThisFrame = false
+            state.sawLowercaseLetterThisFrame = false
             // 仅当视图尺寸发生真实变化（横竖屏或悬浮切换）时清空旧键位矩形，避免坐标残留
             if (view.width > 0 && view.height > 0 &&
                 (view.width != state.lastViewWidth || view.height != state.lastViewHeight)
@@ -313,6 +359,9 @@ internal object DbKeyboardDrawHooks {
             if (state.frameFillRects.size >= 6 && !state.sawBoundableKeyThisFrame) {
                 state.keyRects.clear()
                 return@hookAfter
+            }
+            if (state.sawBoundableKeyThisFrame) {
+                state.lastShiftActive = state.shiftActiveThisFrame && !state.sawLowercaseLetterThisFrame
             }
             drawKeySwipeSilkscreen(view, canvas, state)
         }
@@ -632,11 +681,19 @@ internal object DbKeyboardDrawHooks {
 
             if (italic) return@hookAfter
             val settings = DbTypeSettings.readSnapshotXposed()
-            if (!settings.useSfProFont) return@hookAfter
-
-            val assets = runCatching(getModuleAssets).getOrNull() ?: return@hookAfter
-            SfSymbols.getTypeface(assets, weight = weight, hostResources = null)?.let { sf ->
-                param.result = sf
+            when (settings.fontMode) {
+                FONT_MODE_SF_PRO -> {
+                    val assets = runCatching(getModuleAssets).getOrNull() ?: return@hookAfter
+                    SfSymbols.getTypeface(assets, weight = weight, hostResources = null)?.let { sf ->
+                        param.result = sf
+                    }
+                }
+                FONT_MODE_SYSTEM -> {
+                    param.result = runCatching {
+                        Typeface.create(Typeface.DEFAULT, weight, false)
+                    }.getOrDefault(Typeface.DEFAULT)
+                }
+                FONT_MODE_DOUBAO -> Unit
             }
         }
 
@@ -665,19 +722,34 @@ internal object DbKeyboardDrawHooks {
             val hasPrivateUseGlyph = text.any { it.code in 0xE000..0xF8FF }
             val isIconFont = hasPrivateUseGlyph || (typeface != null && typeface in iconFontTypefaces)
 
+            if (isIconFont && text.length == 1 && (text[0].code == 0xE30E || text[0].code == 0xE30F)) {
+                synchronized(keyLayoutStates) {
+                    keyLayoutStates.getOrPut(view) { KeyLayoutState() }.shiftActiveThisFrame = true
+                }
+            }
             if (!isIconFont) {
+                val trimmed = text.trim()
+                if (trimmed.length == 1 && trimmed[0] in 'a'..'z') {
+                    synchronized(keyLayoutStates) {
+                        keyLayoutStates.getOrPut(view) { KeyLayoutState() }.sawLowercaseLetterThisFrame = true
+                    }
+                }
                 recordKeyRectIfMatched(view, text, textSizePx, rect)
             }
 
             val actionRect = bottomRightActionRects[view]
             val insideBottomRight = actionRect != null && actionRect.contains(rect.centerX(), rect.centerY())
-            val isBottomRightText = view.width > 0 && view.height > 0 && (
-                insideBottomRight ||
-                    (rect.left >= view.width * 0.72f && rect.centerY() >= view.height * 0.70f)
-                )
-            val isActionArea = view.width > 0 && view.height > 0 && (
-                insideBottomRight ||
-                    (rect.left >= view.width * 0.68f && rect.top >= view.height * 0.42f && rect.centerY() >= view.height * 0.65f)
+            val isBottomRightText = DbKeyboardDrawClassifier.isBottomRightActionText(
+                text = text,
+                rect = rect,
+                actionRect = actionRect,
+                viewWidth = view.width,
+                viewHeight = view.height
+            )
+            val isActionArea = isBottomRightText || (
+                view.width > 0 && view.height > 0 &&
+                    (insideBottomRight ||
+                        (rect.left >= view.width * 0.72f && rect.top >= view.height * 0.42f && rect.centerY() >= view.height * 0.75f))
                 )
 
             val effectiveColor = when {
@@ -732,14 +804,24 @@ internal object DbKeyboardDrawHooks {
                 }
             }
 
-            if (!isIconFont && settings.useSfProFont) {
-                val assets = runCatching(getModuleAssets).getOrNull()
-                if (assets != null) {
-                    SfSymbols.getTypeface(assets, weight = 400, hostResources = view.resources)?.let { sf ->
-                        param[1] = sf
+            if (!isIconFont) {
+                when (settings.fontMode) {
+                    FONT_MODE_SF_PRO -> {
+                        val assets = runCatching(getModuleAssets).getOrNull()
+                        if (assets != null) {
+                            SfSymbols.getTypeface(assets, weight = 400, hostResources = view.resources)?.let { sf ->
+                                param[1] = sf
+                            }
+                            // 清除过大的自定义 letterSpacing，保持 SF Pro 原生紧凑字距
+                            param[7] = 0f
+                        }
                     }
-                    // 清除过大的自定义 letterSpacing，保持 SF Pro 原生紧凑字距
-                    param[7] = 0f
+                    FONT_MODE_SYSTEM -> {
+                        param[1] = runCatching {
+                            Typeface.create(Typeface.DEFAULT, 400, false)
+                        }.getOrDefault(Typeface.DEFAULT)
+                    }
+                    FONT_MODE_DOUBAO -> Unit
                 }
             }
         }
@@ -788,10 +870,19 @@ internal object DbKeyboardDrawHooks {
 
     private fun drawKeySwipeSilkscreen(view: View, canvas: Canvas, state: KeyLayoutState) {
         val profiles = DbTypeSettings.readProfilesXposed()
-        if (!profiles.featureKeySwipe || !profiles.keySwipeShowSilkscreen) return
         if (state.keyRects.isEmpty()) return
-        val bindings = DbKeySwipeConfig.getCachedBindings(profiles.keySwipeBindingsJson)
-        if (bindings.isEmpty()) return
+
+        val showKeySwipe = profiles.featureKeySwipe && profiles.keySwipeShowSilkscreen
+        val bindings = if (showKeySwipe) {
+            DbKeySwipeConfig.getCachedBindings(profiles.keySwipeBindingsJson)
+        } else {
+            emptyMap()
+        }
+        val showGerman = profiles.featureGermanUmlaut &&
+            profiles.germanUmlautShowSilkscreen &&
+            (!profiles.germanUmlautEnglishOnly || DbGermanUmlaut.isEnglishKeyboard())
+
+        if (bindings.isEmpty() && !showGerman) return
 
         val isDark = DbTypeSettings.isHostDarkMode(view.resources)
         val dm = view.resources.displayMetrics
@@ -801,12 +892,17 @@ internal object DbKeyboardDrawHooks {
         val topInset = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.5f, dm)
         val downColor = if (isDark) 0x99EBEBF5.toInt() else 0x8A3C3C43.toInt()
         val upColor = if (isDark) 0x70EBEBF5 else 0x6A3C3C43
+        val shiftActive = state.lastShiftActive
 
         state.keyRects.forEach { (keyId, rect) ->
-            val binding = bindings[keyId] ?: return@forEach
-            val downLabel = DbKeySwipeConfig.resolveSilkscreenLabel(binding.downAction, binding.downLabel)
-            val upLabel = DbKeySwipeConfig.resolveSilkscreenLabel(binding.upAction, binding.upLabel)
-            if (downLabel.isEmpty() && upLabel.isEmpty()) return@forEach
+            val binding = bindings[keyId]
+            val downLabel = if (binding != null) DbKeySwipeConfig.resolveSilkscreenLabel(binding.downAction, binding.downLabel) else ""
+            val upLabel = if (binding != null) DbKeySwipeConfig.resolveSilkscreenLabel(binding.upAction, binding.upLabel) else ""
+            val germanLabel = if (showGerman && upLabel.isEmpty()) {
+                DbGermanUmlaut.resolveChar(keyId, shiftActive).orEmpty()
+            } else ""
+
+            if (downLabel.isEmpty() && upLabel.isEmpty() && germanLabel.isEmpty()) return@forEach
 
             val targetSize = (rect.height() * 0.19f).coerceIn(minSp, maxSp)
             silkscreenPaint.textSize = targetSize
@@ -817,13 +913,14 @@ internal object DbKeyboardDrawHooks {
                 val y = rect.bottom - bottomInset
                 canvas.drawText(downLabel, rect.exactCenterX(), y, silkscreenPaint)
             }
-            if (upLabel.isNotEmpty()) {
-                // 上滑丝印放在键帽左上角，避开豆包原生右上角数字角标
+            val topLeftText = upLabel.ifEmpty { germanLabel }
+            if (topLeftText.isNotEmpty()) {
+                // 上滑丝印 / 德语变音提示放在键帽左上角，避开豆包原生右上角数字角标
                 silkscreenPaint.textAlign = Paint.Align.LEFT
-                silkscreenPaint.color = upColor
+                silkscreenPaint.color = if (upLabel.isEmpty()) downColor else upColor
                 val x = rect.left + topInset * 1.4f
                 val y = rect.top + targetSize + topInset
-                canvas.drawText(upLabel, x, y, silkscreenPaint)
+                canvas.drawText(topLeftText, x, y, silkscreenPaint)
             }
         }
     }
@@ -836,6 +933,29 @@ internal object DbKeyboardDrawHooks {
         state.keyRects.entries.firstOrNull { (_, rect) -> rect.contains(ix, iy) }?.let { return it.key }
         return null
     }
+
+    /** 获取指定键位中心坐标（供拼音编辑回放合成触摸使用）。 */
+    fun getKeyCenter(view: View, keyId: String): Pair<Float, Float>? {
+        val state = synchronized(keyLayoutStates) { keyLayoutStates[view] } ?: return null
+        val rect = state.keyRects[keyId] ?: return null
+        return rect.exactCenterX() to rect.exactCenterY()
+    }
+
+    /** 获取当前已附着且可见的 KeyboardView 实例。 */
+    fun getActiveKeyboardView(): View? {
+        val views = synchronized(activeViews) { activeViews.toList() }
+        return views.lastOrNull { it.isShown && it.width > 0 && it.height > 0 }
+            ?: views.lastOrNull()
+    }
+
+    /** 获取指定键盘视图当前是否处于 Shift/CapsLock 大写激活状态。 */
+    fun isShiftActive(view: View): Boolean {
+        val state = synchronized(keyLayoutStates) { keyLayoutStates[view] } ?: return false
+        return state.lastShiftActive
+    }
+
+    /** 获取右下角动作键（回车/搜索/完成）矩形。 */
+    fun getBottomRightActionRect(view: View): Rect? = bottomRightActionRects[view]?.let { Rect(it) }
 
     fun invalidateAllKeyboardViews() {
         val views = synchronized(activeViews) { activeViews.toList() }

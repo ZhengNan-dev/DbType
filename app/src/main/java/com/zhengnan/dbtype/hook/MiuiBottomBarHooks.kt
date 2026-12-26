@@ -53,6 +53,7 @@ internal object MiuiBottomBarHooks {
     private val imeInputFramesByDecor = WeakHashMap<View, WeakReference<ViewGroup>>()
     private val compensations = WeakHashMap<ViewGroup, MiuiBottomInsetCompensation>()
     private val adjustedContentViews = WeakHashMap<ViewGroup, WeakReference<View>>()
+    private val adjustedNaviPaddings = WeakHashMap<View, Int>()
     private val frameViews = WeakHashMap<ViewGroup, Triple<WeakReference<ViewGroup>, WeakReference<View>, WeakReference<View>>>()
     private var navBarColor: Int? = null
 
@@ -95,7 +96,23 @@ internal object MiuiBottomBarHooks {
                             "Unexpected error during package validation"
                         )
                     }
-                }.singleOrNull()?.getMethodInstance(classLoader) ?: return@use
+                }.singleOrNull()?.getMethodInstance(classLoader)
+                    // 澎湃 4 宽松兜底匹配
+                    ?: bridge.findMethod {
+                        matcher {
+                            declaredClass = MIUI_INPUT_PROVIDER
+                            returnType = "boolean"
+                            usingStrings("Package validation failed")
+                        }
+                    }.firstOrNull()?.getMethodInstance(classLoader)
+                    ?: bridge.findMethod {
+                        matcher {
+                            declaredClass = MIUI_INPUT_PROVIDER
+                            returnType = "boolean"
+                            usingStrings("Invalid caller UID")
+                        }
+                    }.firstOrNull()?.getMethodInstance(classLoader)
+                    ?: return@use
                 validationMethod.hookBefore { param ->
                     runCatching {
                         val provider = param.thisObject ?: return@runCatching
@@ -113,8 +130,17 @@ internal object MiuiBottomBarHooks {
         }.onFailure { Log.i("Skip: MIUI InputProvider validation hook") }
     }
 
+    private fun isClassicThreeButtonNav(context: Context): Boolean = runCatching {
+        Settings.Secure.getInt(context.contentResolver, "navigation_mode", 2) == 0
+    }.getOrDefault(false)
+
     fun installDoubaoMiuiHooks(classLoader: ClassLoader) {
         if (!isMiuiImeSupported()) return
+        // 默认关闭小米底栏解锁：避免免 Root 集成版 / 未勾系统作用域时出现底部过高与空白假剪贴板
+        if (!DbTypeSettings.readProfilesXposed().featureMiuiBottomBar) {
+            Log.i("Skip: MIUI bottom bar unlock disabled by user setting")
+            return
+        }
         val injector = loadClassOrNull("android.inputmethodservice.InputMethodServiceInjector", classLoader)
             ?: loadClassOrNull("android.inputmethodservice.InputMethodServiceStubImpl", classLoader)
         injector?.let { clazz ->
@@ -316,6 +342,28 @@ internal object MiuiBottomBarHooks {
             .firstNotNullOfOrNull { inputFrame.getChildAt(it).takeIf { c -> c.visibility == View.VISIBLE } }
         val navInset = rootView.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom
 
+        // 当小米底栏可见且非三键导航时，临时折叠豆包内部的 keyboard_navi_padding_bottom 防止双倍底高
+        val naviPaddingId = inputFrame.resources.getIdentifier("keyboard_navi_padding_bottom", "id", DOUBAO_PACKAGE)
+        val naviPaddingView = if (naviPaddingId != 0) contentView?.findViewById<View>(naviPaddingId) else null
+        val classic3Btn = isClassicThreeButtonNav(inputFrame.context)
+        if (naviPaddingView != null && bottomArea.visibility == View.VISIBLE && !classic3Btn) {
+            val lp = naviPaddingView.layoutParams
+            if (lp != null && lp.height != 0) {
+                adjustedNaviPaddings.putIfAbsent(naviPaddingView, lp.height)
+                lp.height = 0
+                naviPaddingView.layoutParams = lp
+            }
+        } else if (naviPaddingView != null) {
+            adjustedNaviPaddings.remove(naviPaddingView)?.let { origH ->
+                naviPaddingView.layoutParams?.let { lp ->
+                    if (lp.height != origH) {
+                        lp.height = origH
+                        naviPaddingView.layoutParams = lp
+                    }
+                }
+            }
+        }
+
         val comp = compensations.getOrPut(inputFrame) { MiuiBottomInsetCompensation() }
         val frameParams = inputFrame.layoutParams as? LinearLayout.LayoutParams
         val eligible = contentView != null && rootView is LinearLayout &&
@@ -361,6 +409,19 @@ internal object MiuiBottomBarHooks {
 
     private fun restoreFrame(inputFrame: ViewGroup, fullscreenArea: ViewGroup?) {
         val contentView = adjustedContentViews.remove(inputFrame)?.get()
+        // 还原被临时折叠的豆包 keyboard_navi_padding_bottom 高度
+        val naviPaddingId = inputFrame.resources.getIdentifier("keyboard_navi_padding_bottom", "id", DOUBAO_PACKAGE)
+        val naviPaddingView = if (naviPaddingId != 0) contentView?.findViewById<View>(naviPaddingId) else null
+        if (naviPaddingView != null) {
+            adjustedNaviPaddings.remove(naviPaddingView)?.let { origH ->
+                naviPaddingView.layoutParams?.let { lp ->
+                    if (lp.height != origH) {
+                        lp.height = origH
+                        naviPaddingView.layoutParams = lp
+                    }
+                }
+            }
+        }
         val update = compensations[inputFrame]?.release(
             contentView?.paddingBottom,
             (fullscreenArea?.layoutParams as? LinearLayout.LayoutParams)?.let {
@@ -375,6 +436,15 @@ internal object MiuiBottomBarHooks {
         imeInputFramesByDecor.clear()
         compensations.clear()
         adjustedContentViews.clear()
+        adjustedNaviPaddings.forEach { (view, origH) ->
+            runCatching {
+                view.layoutParams?.let { lp ->
+                    lp.height = origH
+                    view.layoutParams = lp
+                }
+            }
+        }
+        adjustedNaviPaddings.clear()
         frameViews.clear()
         installedTokens.clear()
         navBarColor = null

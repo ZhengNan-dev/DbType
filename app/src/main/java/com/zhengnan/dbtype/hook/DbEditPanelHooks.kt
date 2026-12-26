@@ -131,27 +131,24 @@ internal object DbEditPanelHooks {
             }
             "clipboard" -> {
                 val profiles = DbTypeSettings.readProfilesXposed()
-                // 未开启 DbType 本地剪贴板增强时优先直达豆包原生剪贴板面板（绝不强行呼出顶部快捷栏）
+                // 未开启 DbType 本地剪贴板增强时优先直达豆包原生底部剪贴板面板
                 if (!profiles.featureClipboardEnhancer && openNativeDoubaoPanel(service, isPhrases = false)) {
-                    dismissTransientDrawer(service)
+                    DbClipboardPanel.closeAll()
                     return true
                 }
-                val holder = ensurePanel(service) ?: return false
-                DbClipboardEnhancerHooks.refreshFromSystem()
-                holder.drawerMode = if (holder.drawerMode == DrawerMode.CLIPBOARD) DrawerMode.NONE else DrawerMode.CLIPBOARD
-                reconcilePanel(service)
+                // 统一在下方键盘区原位覆盖打开（绝不挤出顶部工具栏）
+                DbClipboardPanel.toggle(service, DbClipboardPanel.Tab.CLIPBOARD)
                 true
             }
             "phrases" -> {
                 val profiles = DbTypeSettings.readProfilesXposed()
-                // 未填写 DbType 自定义常用语时优先直达豆包原生常用语面板（绝不强行呼出顶部快捷栏）
+                // 未填写 DbType 自定义常用语时优先直达豆包原生底部常用语面板
                 if (profiles.customPhrases.isBlank() && openNativeDoubaoPanel(service, isPhrases = true)) {
-                    dismissTransientDrawer(service)
+                    DbClipboardPanel.closeAll()
                     return true
                 }
-                val holder = ensurePanel(service) ?: return false
-                holder.drawerMode = if (holder.drawerMode == DrawerMode.PHRASES) DrawerMode.NONE else DrawerMode.PHRASES
-                reconcilePanel(service)
+                // 统一在下方键盘区原位覆盖打开（绝不挤出顶部工具栏）
+                DbClipboardPanel.toggle(service, DbClipboardPanel.Tab.PHRASES)
                 true
             }
             "dbtype_settings" -> {
@@ -463,15 +460,10 @@ internal object DbEditPanelHooks {
         addActionChip("▶") { executeInputAction(service, "cursor_right") }
 
         val clipBtn = addActionChip("剪贴板") {
-            if (holder.drawerMode != DrawerMode.CLIPBOARD) {
-                DbClipboardEnhancerHooks.refreshFromSystem()
-            }
-            holder.drawerMode = if (holder.drawerMode == DrawerMode.CLIPBOARD) DrawerMode.NONE else DrawerMode.CLIPBOARD
-            reconcilePanel(service)
+            executeInputAction(service, "clipboard")
         }
         addActionChip("常用语") {
-            holder.drawerMode = if (holder.drawerMode == DrawerMode.PHRASES) DrawerMode.NONE else DrawerMode.PHRASES
-            reconcilePanel(service)
+            executeInputAction(service, "phrases")
         }
         addActionChip("收起") {
             if (holder.drawerMode != DrawerMode.NONE) {
